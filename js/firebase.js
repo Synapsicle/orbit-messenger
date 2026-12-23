@@ -12,19 +12,18 @@ import {
   getFirestore,
   connectFirestoreEmulator
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
-
-export const firebaseConfig = {
-  apiKey: "AIzaSyD8fsPMeZSLz5T_qX1UFNE69YAbTYY5Mqw",
-  authDomain: "messaging-app-5089f.firebaseapp.com",
-  projectId: "messaging-app-5089f",
-  storageBucket: "messaging-app-5089f.firebasestorage.app",
-  messagingSenderId: "988178398747",
-  appId: "1:988178398747:web:13a1c78a9f866fdbf602be",
-  measurementId: "G-H0BJYCCEHB"
+const firebaseConfig = {
+  apiKey: "AIzaSyAv8z5hP3Wmts-xyx4ZXiY4Ij4TRlwrpvM",
+  authDomain: "orbit-messaging-909eb.firebaseapp.com",
+  projectId: "orbit-messaging-909eb",
+  storageBucket: "orbit-messaging-909eb.firebasestorage.app",
+  messagingSenderId: "474633789434",
+  appId: "1:474633789434:web:926783c2b6f4dc92cf0e43",
+  measurementId: "G-KV2RV5RSC8"
 };
 
 export const isFirebaseConfigured = !Object.values(firebaseConfig).some(
-  value => !value || String(value).startsWith("YOUR_")
+    value => !value || String(value).startsWith("YOUR_")
 );
 
 export const firebaseApp = initializeApp(firebaseConfig);
@@ -33,9 +32,9 @@ export const db = getFirestore(firebaseApp);
 
 // Opt-in local Firebase Emulator Suite support via `?emulator=true` or window flag.
 const useEmulators =
-  typeof window !== "undefined" &&
-  (window.ORBIT_USE_EMULATORS === true ||
-    new URLSearchParams(window.location.search).get("emulator") === "true");
+    typeof window !== "undefined" &&
+    (window.ORBIT_USE_EMULATORS === true ||
+        new URLSearchParams(window.location.search).get("emulator") === "true");
 
 if (useEmulators && ["localhost", "127.0.0.1"].includes(window.location.hostname)) {
   connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });

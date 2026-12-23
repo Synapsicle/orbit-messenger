@@ -23,7 +23,7 @@ A Discord-inspired real-time messaging app built with vanilla HTML/CSS/ES module
 
 ## Firebase Setup & Deploy
 
-This project is pre-configured for Firebase project `messaging-app-5089f` (see `.firebaserc` and `js/firebase.js`).
+This project is pre-configured for Firebase project `orbit-messaging-909eb` (see `.firebaserc` and `js/firebase.js`).
 
 ### 1. Install Firebase CLI (if needed) and sign in
 

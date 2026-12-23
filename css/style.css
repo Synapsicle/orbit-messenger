@@ -28,6 +28,11 @@
   --link: #00a8fc;
   --font: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
 }
 
 * {
@@ -74,24 +79,28 @@ button {
   background: #111214;
 }
 
-/* ===== 4-Column Discord Shell ===== */
+/* ===== 4-Column Discord Shell (Rounded Floating Panels) ===== */
 .discord-shell {
   height: 100dvh;
   width: 100%;
   display: grid;
-  grid-template-columns: 72px 240px minmax(0, 1fr) auto;
+  grid-template-columns: 74px 248px minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 8px;
   overflow: hidden;
-  background: var(--bg-primary);
+  background: var(--bg-tertiary);
 }
 
 /* ===== Column 1: Server Rail ===== */
 .server-rail {
-  background: var(--bg-tertiary);
+  background: #17181b;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   align-items: center;
   padding: 12px 0;
-  gap: 8px;
+  gap: 9px;
   overflow-y: auto;
   scrollbar-width: none;
   z-index: 5;
@@ -129,28 +138,28 @@ button {
 
 .rail-pill {
   position: absolute;
-  left: 0;
+  left: 2px;
   top: 50%;
   transform: translateY(-50%);
   width: 4px;
   height: 0;
-  border-radius: 0 4px 4px 0;
+  border-radius: var(--radius-pill);
   background: var(--text-strong);
   transition: height 0.16s ease;
 }
 
 .rail-item:hover .rail-pill {
-  height: 20px;
+  height: 18px;
 }
 
 .rail-item.active .rail-pill {
-  height: 40px;
+  height: 36px;
 }
 
 .rail-icon {
   width: 48px;
   height: 48px;
-  border-radius: 24px;
+  border-radius: 50%;
   background: var(--bg-primary);
   color: var(--text-normal);
   display: grid;
@@ -158,7 +167,7 @@ button {
   font-weight: 700;
   font-size: 16px;
   overflow: hidden;
-  transition: border-radius 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+  transition: border-radius 0.2s ease, background-color 0.18s ease, color 0.18s ease, transform 0.16s ease;
 }
 
 .rail-icon img {
@@ -169,8 +178,9 @@ button {
 
 .rail-item:hover .rail-icon,
 .rail-item.active .rail-icon {
-  border-radius: 16px;
+  border-radius: 18px;
   color: #fff;
+  transform: scale(1.03);
 }
 
 .rail-home:hover,
@@ -207,12 +217,12 @@ button {
 .rail-item::after {
   content: attr(data-tooltip);
   position: fixed;
-  left: 78px;
+  left: 88px;
   transform: translateY(-50%) scale(0.95);
   background: var(--bg-floating);
   color: var(--text-strong);
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
@@ -230,34 +240,36 @@ button {
 /* ===== Column 2: Channels / DM Sidebar ===== */
 .nav-sidebar {
   background: var(--bg-secondary);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
   position: relative;
-  border-right: 1px solid rgba(0, 0, 0, 0.15);
 }
 
 .sidebar-header {
-  height: 48px;
+  height: 52px;
   padding: 0 12px;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.28);
+  border-bottom: 1px solid var(--line);
   flex: none;
   position: relative;
 }
 
 .quick-search-btn {
   width: 100%;
-  height: 28px;
+  height: 32px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-pill);
   background: var(--bg-tertiary);
   color: var(--text-muted);
   font-size: 12px;
   text-align: left;
-  padding: 0 8px;
-  transition: color 0.15s;
+  padding: 0 13px;
+  transition: color 0.15s, background 0.15s;
 }
 .quick-search-btn:hover {
   color: var(--text-normal);
@@ -291,23 +303,23 @@ button {
 
 .dropdown-menu {
   position: absolute;
-  top: 52px;
+  top: 56px;
   left: 10px;
   right: 10px;
   background: var(--bg-floating);
-  border-radius: 6px;
-  padding: 6px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  border-radius: var(--radius-lg);
+  padding: 7px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
   z-index: 40;
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
 }
 .dropdown-item {
   width: 100%;
   text-align: left;
   background: none;
   border: 0;
-  border-radius: 4px;
-  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
   font-size: 13px;
   font-weight: 500;
   color: var(--text-normal);
@@ -352,15 +364,15 @@ button {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 9px 10px;
+  padding: 9px 12px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-muted);
   font-size: 14px;
   font-weight: 500;
   text-align: left;
-  transition: background 0.12s, color 0.12s;
+  transition: background 0.14s, color 0.14s;
 }
 .nav-row:hover {
   background: var(--bg-modifier-hover);
@@ -432,16 +444,17 @@ button {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 8px;
+  gap: 8px;
+  padding: 7px 11px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-muted);
   font-size: 14px;
   font-weight: 500;
   text-align: left;
   position: relative;
+  transition: background 0.14s, color 0.14s;
 }
 .channel-item:hover {
   background: var(--bg-modifier-hover);
@@ -515,12 +528,13 @@ button {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 8px;
+  padding: 7px 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-muted);
   text-align: left;
+  transition: background 0.14s, color 0.14s;
 }
 .dm-item:hover {
   background: var(--bg-modifier-hover);
@@ -654,8 +668,11 @@ button {
 
 /* Bottom User Panel */
 .user-panel {
-  height: 54px;
+  height: 58px;
+  margin: 0 8px 8px;
   background: var(--bg-secondary-alt);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
   padding: 0 8px;
   display: flex;
   align-items: center;
@@ -673,8 +690,8 @@ button {
   gap: 8px;
   background: none;
   border: 0;
-  padding: 4px;
-  border-radius: 4px;
+  padding: 5px 6px;
+  border-radius: var(--radius-md);
   text-align: left;
 }
 .user-panel-identity:hover {
@@ -707,15 +724,16 @@ button {
 }
 
 .panel-icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 50%;
   background: transparent;
   color: var(--text-muted);
   display: grid;
   place-items: center;
   position: relative;
+  transition: background 0.14s, color 0.14s;
 }
 .panel-icon-btn:hover {
   background: var(--bg-modifier-hover);
@@ -728,15 +746,15 @@ button {
 
 .status-popover {
   position: absolute;
-  bottom: 60px;
-  left: 8px;
-  right: 8px;
+  bottom: 66px;
+  left: 0;
+  right: 0;
   background: var(--bg-floating);
-  border-radius: 8px;
-  padding: 6px;
+  border-radius: var(--radius-lg);
+  padding: 7px;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
   z-index: 45;
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line);
 }
 .status-option {
   width: 100%;
@@ -745,8 +763,8 @@ button {
   gap: 10px;
   background: none;
   border: 0;
-  border-radius: 4px;
-  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
   font-size: 13px;
   color: var(--text-normal);
   text-align: left;
@@ -776,16 +794,19 @@ button {
   min-width: 0;
   min-height: 0;
   background: var(--bg-primary);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--line);
+  overflow: hidden;
   position: relative;
 }
 
 .stage-header {
-  height: 48px;
+  height: 52px;
   padding: 0 16px;
   display: flex;
   align-items: center;
   gap: 10px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.28);
+  border-bottom: 1px solid var(--line);
   flex: none;
 }
 
@@ -843,14 +864,15 @@ button {
 }
 
 .header-icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 50%;
   background: transparent;
   color: var(--text-muted);
   display: grid;
   place-items: center;
+  transition: background 0.14s, color 0.14s;
 }
 .header-icon-btn:hover,
 .header-icon-btn.active {
@@ -859,13 +881,13 @@ button {
 }
 
 .header-search input {
-  width: 156px;
-  height: 26px;
+  width: 162px;
+  height: 30px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-pill);
   background: var(--bg-tertiary);
   color: var(--text-normal);
-  padding: 0 8px;
+  padding: 0 13px;
   font-size: 12.5px;
   outline: none;
   transition: width 0.16s ease;
@@ -902,13 +924,13 @@ button {
 }
 .people-directory {
   background: var(--bg-secondary);
-  border-radius: 8px;
-  padding: 8px;
+  border-radius: var(--radius-lg);
+  padding: 10px;
   min-height: 120px;
   max-height: 310px;
   overflow-y: auto;
   display: grid;
-  gap: 4px;
+  gap: 5px;
   margin-bottom: 18px;
   border: 1px solid var(--line);
 }
@@ -917,12 +939,13 @@ button {
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 9px 10px;
+  padding: 9px 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-normal);
   text-align: left;
+  transition: background 0.14s;
 }
 .person-card:hover {
   background: var(--bg-modifier-hover);
@@ -1017,22 +1040,23 @@ button {
   position: relative;
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr);
-  padding: 3px 16px 3px 16px;
-  margin-top: 12px;
-  transition: background 0.08s;
+  padding: 6px 14px;
+  margin: 10px 10px 0;
+  border-radius: var(--radius-md);
+  transition: background 0.12s;
 }
 .msg-row.grouped {
   margin-top: 0;
-  padding-top: 2px;
-  padding-bottom: 2px;
+  padding-top: 3px;
+  padding-bottom: 3px;
 }
 .msg-row:hover {
-  background: rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.035);
 }
 .msg-row.pinned-highlight {
-  background: rgba(240, 178, 50, 0.06);
-  border-left: 2px solid var(--yellow);
-  padding-left: 14px;
+  background: rgba(240, 178, 50, 0.07);
+  border-left: 3px solid var(--yellow);
+  padding-left: 11px;
 }
 
 .msg-gutter {
@@ -1204,12 +1228,13 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
-  border-radius: 8px;
-  border: 1px solid transparent;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
   background: var(--bg-secondary);
   font-size: 13px;
   color: var(--text-muted);
+  transition: border-color 0.14s, background 0.14s;
 }
 .reaction-pill:hover {
   border-color: rgba(255, 255, 255, 0.18);
@@ -1227,15 +1252,15 @@ button {
 /* Message hover toolbar */
 .msg-actions {
   position: absolute;
-  top: -14px;
-  right: 16px;
+  top: -15px;
+  right: 12px;
   display: none;
   align-items: center;
   background: var(--bg-secondary);
-  border: 1px solid rgba(0, 0, 0, 0.35);
-  border-radius: 6px;
-  padding: 2px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  padding: 3px 5px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
   z-index: 4;
 }
 .msg-row:hover .msg-actions {
@@ -1245,7 +1270,7 @@ button {
   width: 28px;
   height: 26px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 50%;
   background: transparent;
   color: var(--text-muted);
   display: grid;
@@ -1301,8 +1326,8 @@ button {
 .reply-banner,
 .attach-preview {
   background: var(--bg-secondary);
-  border-radius: 8px 8px 0 0;
-  padding: 7px 12px;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  padding: 8px 16px;
   font-size: 12.5px;
   color: var(--text-muted);
   display: flex;
@@ -1316,6 +1341,7 @@ button {
   color: var(--text-muted);
   font-size: 13px;
   padding: 2px 6px;
+  border-radius: 50%;
 }
 .reply-cancel:hover {
   color: var(--text-strong);
@@ -1326,12 +1352,13 @@ button {
   align-items: center;
   gap: 8px;
   background: var(--bg-input);
-  border-radius: 8px;
-  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 26px;
+  padding: 6px 8px 6px 10px;
 }
 .reply-banner:not(.hidden) ~ .message-composer,
 .attach-preview:not(.hidden) ~ .message-composer {
-  border-radius: 0 0 8px 8px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 
 .composer-input {
@@ -1352,33 +1379,37 @@ button {
 }
 
 .composer-icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 50%;
   background: transparent;
   color: #b5bac1;
   display: grid;
   place-items: center;
   flex: none;
+  transition: background 0.14s, color 0.14s;
 }
 .composer-icon-btn:hover {
   color: var(--text-strong);
+  background: var(--bg-modifier-hover);
 }
 
 .composer-send-btn {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 50%;
   background: var(--brand);
   color: #fff;
   display: grid;
   place-items: center;
   flex: none;
+  transition: background 0.14s, transform 0.12s;
 }
 .composer-send-btn:hover {
   background: var(--brand-hover);
+  transform: scale(1.05);
 }
 .composer-send-btn:disabled {
   opacity: 0.45;
@@ -1400,14 +1431,15 @@ button {
 
 /* ===== Column 4: Member List Sidebar ===== */
 .member-sidebar {
-  width: 240px;
+  width: 244px;
   background: var(--bg-secondary);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--line);
   overflow-y: auto;
-  padding: 12px 8px;
-  border-left: 1px solid rgba(0, 0, 0, 0.15);
+  padding: 12px 10px;
 }
 .member-group-title {
-  padding: 14px 8px 6px;
+  padding: 14px 10px 6px;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -1419,12 +1451,13 @@ button {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 8px;
+  padding: 6px 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   background: transparent;
   text-align: left;
   color: var(--text-muted);
+  transition: background 0.14s, color 0.14s;
 }
 .member-row:hover {
   background: var(--bg-modifier-hover);
@@ -1471,11 +1504,14 @@ button {
 /* ===== Buttons & Form Fields ===== */
 .btn {
   border: 0;
-  border-radius: 4px;
-  padding: 9px 16px;
+  border-radius: var(--radius-pill);
+  padding: 10px 18px;
   font-size: 13.5px;
   font-weight: 600;
-  transition: background 0.14s, opacity 0.14s;
+  transition: background 0.14s, opacity 0.14s, transform 0.12s;
+}
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
 }
 .btn:disabled {
   opacity: 0.55;
@@ -1513,11 +1549,12 @@ button {
 .field {
   width: 100%;
   background: var(--bg-input-deep);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 4px;
-  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 11px 14px;
   color: var(--text-strong);
   outline: none;
+  transition: border-color 0.14s;
 }
 .field:focus {
   border-color: var(--brand);
@@ -1538,9 +1575,10 @@ button {
   max-height: 90dvh;
   overflow-y: auto;
   background: var(--bg-primary);
-  border-radius: 8px;
-  padding: 22px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  padding: 24px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
 }
 .modal h2 {
   margin: 0 0 6px;
@@ -1585,8 +1623,8 @@ button {
   align-items: center;
   gap: 8px;
   background: var(--bg-tertiary);
-  padding: 10px 12px;
-  border-radius: 6px;
+  padding: 10px 12px 10px 16px;
+  border-radius: var(--radius-lg);
   margin: 10px 0;
 }
 .invite-code-box code {
@@ -1604,7 +1642,7 @@ button {
   overflow-y: auto;
   background: var(--bg-secondary);
   padding: 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-lg);
 }
 .picker-user {
   display: flex !important;
@@ -1612,8 +1650,8 @@ button {
   align-items: center;
   gap: 10px;
   margin: 0 !important;
-  padding: 7px 8px;
-  border-radius: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
   text-transform: none !important;
   letter-spacing: 0 !important;
   font-size: 13.5px !important;
@@ -1631,15 +1669,15 @@ button {
 
 /* Profile card modal */
 .profile-banner {
-  height: 76px;
-  margin: -22px -22px 0;
-  border-radius: 8px 8px 0 0;
+  height: 82px;
+  margin: -24px -24px 0;
+  border-radius: 24px 24px 0 0;
 }
 .profile-card-head {
   display: flex;
   align-items: flex-end;
   gap: 14px;
-  margin-top: -36px;
+  margin-top: -38px;
   margin-bottom: 14px;
 }
 .profile-card-head .avatar {
@@ -1656,8 +1694,8 @@ button {
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
-  padding: 2px 7px;
-  border-radius: 4px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
   background: var(--bg-secondary);
   color: var(--text-normal);
 }
@@ -1675,19 +1713,19 @@ button {
   position: fixed;
   z-index: 55;
   background: var(--bg-secondary);
-  border: 1px solid rgba(0, 0, 0, 0.45);
-  border-radius: 8px;
-  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 9px;
   display: grid;
   grid-template-columns: repeat(8, 32px);
-  gap: 2px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  gap: 3px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
 }
 .emoji-btn {
   width: 32px;
   height: 32px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 50%;
   background: transparent;
   font-size: 19px;
   display: grid;
@@ -1699,15 +1737,16 @@ button {
 
 .pins-popover {
   position: fixed;
-  top: 54px;
+  top: 66px;
   right: 16px;
   width: min(390px, calc(100vw - 32px));
   max-height: 70vh;
   display: flex;
   flex-direction: column;
   background: var(--bg-secondary);
-  border: 1px solid rgba(0, 0, 0, 0.45);
-  border-radius: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  overflow: hidden;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
   z-index: 48;
 }
@@ -1715,10 +1754,9 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 14px;
+  padding: 13px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--bg-tertiary);
-  border-radius: 8px 8px 0 0;
 }
 .pins-list {
   padding: 10px;
@@ -1729,8 +1767,8 @@ button {
 .pin-card {
   background: var(--bg-primary);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 10px;
+  border-radius: var(--radius-md);
+  padding: 11px 13px;
   font-size: 13px;
 }
 .pin-card-head {
@@ -1750,8 +1788,8 @@ button {
   transform: translateX(-50%);
   background: var(--bg-floating);
   border: 1px solid var(--line-strong);
-  border-radius: 12px;
-  padding: 14px 18px;
+  border-radius: var(--radius-pill);
+  padding: 10px 14px 10px 12px;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -1803,8 +1841,8 @@ button {
   width: min(820px, 100%);
   background: var(--bg-secondary-alt);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 18px;
+  border-radius: 26px;
+  padding: 20px;
 }
 .call-topline {
   display: flex;
@@ -1818,7 +1856,7 @@ button {
 .video-stage {
   height: min(56vh, 440px);
   background: #0b0c0e;
-  border-radius: 8px;
+  border-radius: var(--radius-xl);
   position: relative;
   overflow: hidden;
   display: grid;
@@ -1869,10 +1907,11 @@ button {
 }
 .toast {
   background: var(--bg-floating);
+  border: 1px solid var(--line);
   border-left: 4px solid var(--brand);
   color: var(--text-strong);
-  border-radius: 6px;
-  padding: 11px 14px;
+  border-radius: var(--radius-lg);
+  padding: 12px 16px;
   font-size: 13px;
   max-width: 340px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
@@ -1898,9 +1937,10 @@ button {
 .auth-card {
   width: min(100%, 440px);
   background: var(--bg-primary);
-  border-radius: 8px;
-  padding: 32px;
-  box-shadow: 0 20px 64px rgba(0, 0, 0, 0.55);
+  border: 1px solid var(--line);
+  border-radius: 28px;
+  padding: 36px 32px;
+  box-shadow: 0 24px 68px rgba(0, 0, 0, 0.55);
 }
 .auth-brand {
   display: flex;
@@ -1914,9 +1954,9 @@ button {
   margin-bottom: 16px;
 }
 .auth-logo {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
   background: var(--brand);
   color: #fff;
   display: grid;
@@ -2034,9 +2074,9 @@ button {
 @media (max-width: 1080px) {
   .member-sidebar {
     position: fixed;
-    top: 48px;
-    right: 0;
-    bottom: 0;
+    top: 64px;
+    right: 8px;
+    bottom: 8px;
     z-index: 30;
     box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
   }
@@ -2045,6 +2085,12 @@ button {
 @media (max-width: 780px) {
   .discord-shell {
     grid-template-columns: minmax(0, 1fr);
+    padding: 0;
+    gap: 0;
+  }
+  .main-stage {
+    border-radius: 0;
+    border: 0;
   }
   .mobile-only {
     display: grid;
@@ -2052,18 +2098,18 @@ button {
   .server-rail,
   .nav-sidebar {
     position: fixed;
-    top: 0;
-    bottom: 0;
+    top: 8px;
+    bottom: 8px;
     z-index: 35;
-    transform: translateX(-110%);
+    transform: translateX(-120%);
     transition: transform 0.2s ease;
   }
   .server-rail {
-    left: 0;
+    left: 8px;
     width: 72px;
   }
   .nav-sidebar {
-    left: 72px;
+    left: 88px;
     width: 248px;
   }
   .discord-shell.mobile-nav-open .server-rail,
