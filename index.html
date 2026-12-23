@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#1e1f22">
+  <title>Orbit</title>
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <div id="app" class="discord-shell">
+    <!-- Column 1: Server Rail -->
+    <nav class="server-rail" aria-label="Servers">
+      <button id="home-server-btn" class="rail-item active" data-tooltip="Direct Messages" aria-label="Direct Messages">
+        <span class="rail-pill"></span>
+        <span class="rail-icon rail-home">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/>
+            <ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-24 12 12)"/>
+          </svg>
+        </span>
+        <span id="home-unread-badge" class="rail-badge hidden">0</span>
+      </button>
+
+      <div class="rail-separator"></div>
+
+      <div id="server-list" class="rail-server-list"></div>
+
+      <button id="add-server-btn" class="rail-item rail-action" data-tooltip="Add a Server" aria-label="Add a Server">
+        <span class="rail-pill"></span>
+        <span class="rail-icon">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+        </span>
+      </button>
+
+      <button id="join-server-btn" class="rail-item rail-action" data-tooltip="Join Server with Invite" aria-label="Join Server">
+        <span class="rail-pill"></span>
+        <span class="rail-icon">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
+          </svg>
+        </span>
+      </button>
+    </nav>
+
+    <!-- Column 2: Channels / Direct Messages Sidebar -->
+    <aside id="nav-sidebar" class="nav-sidebar">
+      <!-- Home Mode Header -->
+      <header id="dm-sidebar-header" class="sidebar-header">
+        <button id="find-conversation-btn" class="quick-search-btn" type="button">Find or start a conversation</button>
+      </header>
+
+      <!-- Server Mode Header -->
+      <header id="server-sidebar-header" class="sidebar-header server-header hidden">
+        <button id="server-menu-btn" class="server-header-btn" type="button" aria-expanded="false">
+          <span id="active-server-name" class="server-header-title">Server</span>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m6 9 6 6 6-6"/>
+          </svg>
+        </button>
+        <div id="server-dropdown" class="dropdown-menu hidden" role="menu">
+          <button id="menu-invite-btn" class="dropdown-item accent" role="menuitem">Invite People</button>
+          <button id="menu-create-channel-btn" class="dropdown-item" role="menuitem">Create Channel</button>
+          <button id="menu-server-settings-btn" class="dropdown-item" role="menuitem">Server Settings</button>
+          <div class="dropdown-divider"></div>
+          <button id="menu-leave-server-btn" class="dropdown-item danger" role="menuitem">Leave Server</button>
+          <button id="menu-delete-server-btn" class="dropdown-item danger hidden" role="menuitem">Delete Server</button>
+        </div>
+      </header>
+
+      <!-- Scrollable Nav Content -->
+      <div class="sidebar-scroll">
+        <!-- DM View -->
+        <div id="dm-nav-content">
+          <div class="nav-quick-links">
+            <button id="nav-friends-btn" class="nav-row active">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+              </svg>
+              <span>Friends &amp; People</span>
+            </button>
+            <button id="new-group-btn" class="nav-row">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                <path d="M12 7v6M9 10h6"/>
+              </svg>
+              <span>New Group DM</span>
+            </button>
+          </div>
+
+          <div class="category-header">
+            <span>Direct Messages</span>
+            <button id="new-dm-btn" class="category-add-btn" title="New DM" aria-label="New Direct Message">＋</button>
+          </div>
+          <div id="conversation-list" class="dm-list">
+            <div class="sidebar-empty">Your direct messages will appear here.</div>
+          </div>
+        </div>
+
+        <!-- Server Channels View -->
+        <div id="server-nav-content" class="hidden">
+          <div id="text-category" class="channel-category">
+            <div class="category-header">
+              <button class="category-toggle" data-target="text-channel-list" aria-expanded="true">
+                <svg class="chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg>
+                <span>Text Channels</span>
+              </button>
+              <button id="add-text-channel-btn" class="category-add-btn" title="Create Text Channel" aria-label="Create Text Channel">＋</button>
+            </div>
+            <div id="text-channel-list" class="channel-list"></div>
+          </div>
+
+          <div id="voice-category" class="channel-category">
+            <div class="category-header">
+              <button class="category-toggle" data-target="voice-channel-list" aria-expanded="true">
+                <svg class="chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg>
+                <span>Voice Channels</span>
+              </button>
+              <button id="add-voice-channel-btn" class="category-add-btn" title="Create Voice Channel" aria-label="Create Voice Channel">＋</button>
+            </div>
+            <div id="voice-channel-list" class="channel-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Connected Voice Strip -->
+      <div id="voice-connected-panel" class="voice-connected-panel hidden">
+        <div class="voice-connected-top">
+          <div>
+            <div class="voice-connected-status">
+              <span class="voice-signal-dot"></span>
+              <span>Voice Connected</span>
+            </div>
+            <div id="voice-connected-room" class="voice-connected-room">Lobby / Server</div>
+          </div>
+          <button id="voice-disconnect-btn" class="panel-icon-btn danger" title="Disconnect" aria-label="Disconnect from voice">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
+              <line x1="22" y1="2" x2="2" y2="22"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Bottom User Panel -->
+      <div class="user-panel">
+        <button id="user-panel-profile-btn" class="user-panel-identity" type="button" title="Change status or edit profile">
+          <div class="avatar-status-wrap">
+            <img id="my-avatar" class="avatar sm" alt="">
+            <span id="my-status-dot" class="status-dot online"></span>
+          </div>
+          <div class="user-panel-meta">
+            <strong id="my-name">Loading…</strong>
+            <small id="my-handle">@…</small>
+          </div>
+        </button>
+        <div class="user-panel-controls">
+          <button id="mic-toggle-btn" class="panel-icon-btn" title="Mute Microphone" aria-label="Toggle Mute">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" y1="19" x2="12" y2="22"/>
+            </svg>
+          </button>
+          <button id="deafen-toggle-btn" class="panel-icon-btn" title="Deafen" aria-label="Toggle Deafen">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 18v-6a9 9 0 0 1 18 0v6"/>
+              <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3ZM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3Z"/>
+            </svg>
+          </button>
+          <button id="profile-button" class="panel-icon-btn" title="User Settings" aria-label="User Settings">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+            </svg>
+          </button>
+        </div>
+        <!-- Quick status popover -->
+        <div id="status-popover" class="status-popover hidden" role="menu">
+          <button class="status-option" data-status="online"><span class="status-dot online"></span> Online</button>
+          <button class="status-option" data-status="idle"><span class="status-dot idle"></span> Idle</button>
+          <button class="status-option" data-status="dnd"><span class="status-dot dnd"></span> Do Not Disturb</button>
+          <button class="status-option" data-status="offline"><span class="status-dot offline"></span> Invisible</button>
+          <div class="dropdown-divider"></div>
+          <button id="popover-edit-profile" class="status-option">Edit Profile</button>
+          <button id="signout-button" class="status-option danger">Log Out</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Column 3: Main Chat Stage -->
+    <main class="main-stage">
+      <header class="stage-header">
+        <button id="mobile-menu-btn" class="header-icon-btn mobile-only" aria-label="Open navigation">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
+        </button>
+
+        <div class="stage-title-group">
+          <span id="stage-icon" class="stage-icon">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
+            </svg>
+          </span>
+          <div class="stage-title-copy">
+            <h1 id="chat-title">Friends &amp; People</h1>
+            <p id="chat-subtitle">Find someone to message, or create a server to hang out.</p>
+          </div>
+        </div>
+
+        <div class="stage-toolbar">
+          <div id="call-actions" class="toolbar-group hidden">
+            <button id="audio-call-btn" class="header-icon-btn" title="Start Voice Call" aria-label="Start Voice Call">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>
+              </svg>
+            </button>
+            <button id="video-call-btn" class="header-icon-btn" title="Start Video Call" aria-label="Start Video Call">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/>
+              </svg>
+            </button>
+          </div>
+
+          <button id="pinned-btn" class="header-icon-btn hidden" title="Pinned Messages" aria-label="Pinned Messages">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="17" x2="12" y2="22"/>
+              <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
+            </svg>
+          </button>
+
+          <button id="members-toggle-btn" class="header-icon-btn hidden" title="Toggle Member List" aria-label="Toggle Member List">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+          </button>
+
+          <div id="channel-search-wrap" class="header-search hidden">
+            <input id="channel-search-input" type="search" placeholder="Search messages" autocomplete="off" aria-label="Search messages in this channel">
+          </div>
+        </div>
+      </header>
+
+      <!-- Home / People Finder View -->
+      <section id="welcome-panel" class="home-view">
+        <div class="home-hero">
+          <h2>Find People &amp; Jump In</h2>
+          <p>Search by username or display name to open a DM, or use the <strong>＋</strong> button on the far left to launch a server.</p>
+          <div class="home-search-bar">
+            <input id="people-search" class="field" type="search" placeholder="Search by @username or name…" autocomplete="off">
+          </div>
+          <div id="people-results" class="people-directory">
+            <div class="sidebar-empty">Start typing at least 2 characters to search users.</div>
+          </div>
+          <div class="home-shortcuts">
+            <button id="home-create-server-btn" class="btn btn-primary">Create a Server</button>
+            <button id="home-join-server-btn" class="btn btn-secondary">Join with Invite Code</button>
+            <button id="home-new-group-btn" class="btn btn-secondary">New Group DM</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Chat Stream View -->
+      <section id="chat-panel" class="chat-panel hidden">
+        <div id="messages" class="messages-scroll" aria-live="polite"></div>
+
+        <div id="typing-bar" class="typing-bar"></div>
+
+        <div class="composer-shell">
+          <div id="reply-banner" class="reply-banner hidden">
+            <span id="reply-banner-text">Replying to someone</span>
+            <button id="cancel-reply-btn" class="reply-cancel" type="button" aria-label="Cancel reply">✕</button>
+          </div>
+          <div id="attach-preview" class="attach-preview hidden">
+            <span id="attach-preview-text"></span>
+            <button id="cancel-attach-btn" class="reply-cancel" type="button" aria-label="Remove attachment">✕</button>
+          </div>
+          <form id="message-form" class="message-composer">
+            <button id="attach-image-btn" class="composer-icon-btn" type="button" title="Attach image URL" aria-label="Attach image URL">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>
+              </svg>
+            </button>
+            <textarea id="message-input" class="composer-input" rows="1" maxlength="4000" placeholder="Message…" autocomplete="off"></textarea>
+            <button id="emoji-picker-btn" class="composer-icon-btn" type="button" title="Insert Emoji" aria-label="Insert Emoji">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>
+              </svg>
+            </button>
+            <button id="send-button" class="composer-send-btn" type="submit" title="Send message" aria-label="Send message">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>
+              </svg>
+            </button>
+          </form>
+          <div class="composer-hint">Supports <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, <code>||spoiler||</code>, <code>&gt; quote</code> · Press <strong>Shift+Enter</strong> for newline</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Column 4: Member List Sidebar -->
+    <aside id="member-sidebar" class="member-sidebar hidden" aria-label="Members">
+      <div id="member-list" class="member-list"></div>
+    </aside>
+  </div>
+
+  <!-- Floating Popovers -->
+  <div id="emoji-popover" class="emoji-popover hidden" role="dialog" aria-label="Emoji picker"></div>
+  <div id="pins-popover" class="pins-popover hidden" role="dialog" aria-label="Pinned messages">
+    <div class="pins-header">
+      <strong>Pinned Messages</strong>
+      <button id="close-pins-btn" class="reply-cancel" aria-label="Close pins">✕</button>
+    </div>
+    <div id="pins-list" class="pins-list"></div>
+  </div>
+  <div id="mobile-backdrop" class="mobile-backdrop hidden"></div>
+
+  <div id="modal-root"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+  <!-- Incoming Call Card (replaces window.confirm) -->
+  <div id="incoming-call-card" class="incoming-call-card hidden" role="alertdialog" aria-live="assertive">
+    <img id="incoming-call-avatar" class="avatar lg" alt="">
+    <div class="incoming-call-meta">
+      <strong id="incoming-call-name">Incoming call</strong>
+      <small id="incoming-call-kind">Voice Call</small>
+    </div>
+    <div class="incoming-call-actions">
+      <button id="accept-call-btn" class="call-round-btn accept" title="Accept Call" aria-label="Accept Call">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+      </button>
+      <button id="decline-call-btn" class="call-round-btn decline" title="Decline Call" aria-label="Decline Call">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07M22 2 2 22"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- Active Call Overlay -->
+  <section id="call-overlay" class="call-overlay hidden" aria-label="Active Call">
+    <div class="call-card">
+      <div class="call-topline">
+        <span class="voice-signal-dot"></span>
+        <span id="call-status">Connecting…</span>
+      </div>
+      <div class="video-stage">
+        <video id="remote-video" autoplay playsinline></video>
+        <video id="local-video" autoplay muted playsinline></video>
+        <div id="audio-call-avatar" class="audio-call-avatar">
+          <img id="audio-call-img" class="avatar xl" alt="">
+          <div id="audio-call-name" class="audio-call-name">Voice Call</div>
+        </div>
+      </div>
+      <div class="call-controls">
+        <button id="call-mute-btn" class="call-round-btn neutral" title="Mute / Unmute">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+        </button>
+        <button id="call-cam-btn" class="call-round-btn neutral hidden" title="Toggle Camera">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+        </button>
+        <button id="hangup-btn" class="call-round-btn decline" title="Disconnect">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07M22 2 2 22"/></svg>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

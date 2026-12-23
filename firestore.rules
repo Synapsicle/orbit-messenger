@@ -1,0 +1,974 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{uid}
+    // Purpose: Public profile data for search, DMs, and member lists.
+    //   NOTE: Strictly public profile fields only — NO email, phone, or PII.
+    // Fields:
+    //   - uid: string (required, immutable, == doc id, 1..128 chars)
+    //   - username: string (required, ^[a-z0-9_]{3,20}$, reserved in usernames/{username})
+    //   - displayName: string (required, 1..40 chars)
+    //   - displayNameLower: string (required, 1..80 chars, no ASCII uppercase)
+    //   - photoURL: string (required, "" or http(s):// <= 2048 chars)
+    //   - status: string (required, enum: online | idle | dnd | offline)
+    //   - statusText: string (required, 0..80 chars)
+    //   - about: string (required, 0..190 chars)
+    //   - bannerColor: string (required, ^#[0-9a-fA-F]{6}$)
+    //   - accentColor: string (required, immutable, ^#[0-9a-fA-F]{6}$)
+    //   - lastSeen: timestamp (required, == request.time on write)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create and when modified)
+    //
+    // Collection: usernames/{username}
+    // Purpose: Atomic uniqueness lock for usernames.
+    // Fields:
+    //   - uid: string (required, immutable, == request.auth.uid)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //
+    // Collection: invites/{code}
+    // Purpose: Single-document lookup for joining a server by invite code (list disabled).
+    // Fields:
+    //   - code: string (required, == doc id, ^[A-Z0-9]{4,16}$)
+    //   - serverId: string (required, 1..128 chars)
+    //   - serverName: string (required, 2..60 chars)
+    //   - serverIconURL: string (required, "" or http(s):// <= 2048 chars)
+    //   - serverIconColor: string (required, ^#[0-9a-fA-F]{6}$)
+    //   - createdBy: string (required, == request.auth.uid)
+    //   - createdAt: timestamp (required, == request.time on create)
+    //
+    // Collection: servers/{serverId}
+    // Fields:
+    //   - name: string (required, 2..60 chars)
+    //   - description: string (required, 0..200 chars)
+    //   - iconURL: string (required, "" or http(s):// <= 2048 chars)
+    //   - iconColor: string (required, ^#[0-9a-fA-F]{6}$)
+    //   - ownerId: string (required, immutable, 1..128 chars)
+    //   - memberIds: list<string> (required, 1..500 items, contains ownerId)
+    //   - roles: map<uid, 'owner'|'admin'|'member'> (required, 1..500 keys, roles[ownerId] == 'owner')
+    //   - inviteCode: string (required, ^[A-Z0-9]{4,16}$)
+    //   - defaultChannelId: string (required, immutable, 1..128 chars)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on write)
+    //
+    // Subcollection: servers/{serverId}/channels/{channelId}
+    // Fields:
+    //   - name: string (required, 1..40 chars)
+    //   - type: string (required, immutable, enum: text | voice)
+    //   - category: string (required, 0..40 chars)
+    //   - topic: string (required, 0..160 chars)
+    //   - position: number (required, 0..10000)
+    //   - lastMessage: string (required, 0..120 chars)
+    //   - lastSenderId: string (required, 0..128 chars)
+    //   - lastMessageAt: timestamp (optional, == request.time when set/updated)
+    //   - activeVoiceUsers: map<uid, {displayName, photoURL, muted, joinedAt}> (required, <= 100 keys)
+    //   - createdBy: string (required, immutable, 1..128 chars)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create and metadata/message updates)
+    //
+    // Subcollection: servers/{serverId}/channels/{channelId}/messages/{messageId}
+    // Subcollection: conversations/{conversationId}/messages/{messageId}
+    // Fields:
+    //   - text: string (required, 0..4000 chars; non-empty unless imageURL is non-empty)
+    //   - senderId: string (required, immutable, == request.auth.uid on create)
+    //   - senderUsername: string (required, immutable, 1..30 chars)
+    //   - senderDisplayName: string (required, immutable, 1..40 chars)
+    //   - senderPhotoURL: string (required, immutable, "" or http(s):// <= 2048 chars)
+    //   - replyTo: null | {id: string(1..128), senderDisplayName: string(1..40), text: string(0..120)} (immutable)
+    //   - reactions: map<emoji, list<uid>> (required, <= 40 keys)
+    //   - pinned: bool (required)
+    //   - editedAt: null | timestamp (required, null on create, == request.time on edit)
+    //   - imageURL: string (required, immutable, "" or http(s):// <= 2048 chars)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //
+    // Subcollection: servers/{serverId}/channels/{channelId}/typing/{uid}
+    // Subcollection: conversations/{conversationId}/typing/{uid}
+    // Fields:
+    //   - uid: string (required, == doc id and request.auth.uid)
+    //   - displayName: string (required, 1..40 chars)
+    //   - updatedAt: int (required, epoch ms > 0)
+    //
+    // Collection: conversations/{conversationId}
+    // Document ID: dm_{uidA}_{uidB} (sorted) for DMs, auto-ID for groups
+    // Fields:
+    //   - type: string (required, immutable, enum: dm | group)
+    //   - name: string (group only, required, 1..60 chars)
+    //   - participantIds: list<string> (required; DM == 2 distinct, group 3..50 on create / 2..50 on update)
+    //   - ownerId: string (required, immutable, 1..128 chars)
+    //   - lastMessage: string (required, 0..120 chars)
+    //   - lastSenderId: string (required, 0..128 chars)
+    //   - unreadCounts: map<uid, int> (required, <= 50 keys)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create and metadata/message updates)
+    //
+    // Collection: calls/{callId}
+    // Fields:
+    //   - conversationId: string (required, immutable, 1..128 chars)
+    //   - callerId: string (required, immutable, == request.auth.uid on create)
+    //   - callerName: string (required, immutable, 1..40 chars)
+    //   - callerPhoto: string (required, immutable, "" or http(s):// <= 2048 chars)
+    //   - calleeId: string (required, immutable, != callerId, 1..128 chars)
+    //   - calleeName: string (required, immutable, 1..40 chars)
+    //   - video: bool (required, immutable)
+    //   - offer: {type: 'offer', sdp: string(1..65536)} (required, immutable)
+    //   - answer: {type: 'answer', sdp: string(1..65536)} (optional on create forbidden; required on accept)
+    //   - status: string (required, enum: ringing | accepted | declined | ended)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //
+    // Subcollections: calls/{callId}/callerCandidates/{candidateId}
+    //                 calls/{callId}/calleeCandidates/{candidateId}
+    // Fields (from RTCIceCandidate.toJSON()):
+    //   - candidate: string (required, 0..2048 chars)
+    //   - sdpMid: null | string (optional, <= 64 chars)
+    //   - sdpMLineIndex: null | int (optional, 0..100)
+    //   - usernameFragment: null | string (optional, <= 256 chars)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Common Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isNonEmptyString(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() <= 2048 &&
+             (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidOptionalUrl(url) {
+      return url is string && (url == '' || isValidUrl(url));
+    }
+
+    function isValidHexColor(color) {
+      return color is string && color.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidUsernameFormat(name) {
+      return name is string && name.matches('^[a-z0-9_]{3,20}$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.matches('^[A-Z0-9]{4,16}$');
+    }
+
+    function isValidEpochMs(ms) {
+      return ms is int && ms > 0 && ms < 9999999999999;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Server & Conversation Relationship Helpers
+    // ===============================================================
+
+    function serverPath(serverId) {
+      return /databases/$(database)/documents/servers/$(serverId);
+    }
+
+    function channelPath(serverId, channelId) {
+      return /databases/$(database)/documents/servers/$(serverId)/channels/$(channelId);
+    }
+
+    function invitePath(code) {
+      return /databases/$(database)/documents/invites/$(code);
+    }
+
+    function usernamePath(name) {
+      return /databases/$(database)/documents/usernames/$(name);
+    }
+
+    function conversationPath(conversationId) {
+      return /databases/$(database)/documents/conversations/$(conversationId);
+    }
+
+    function callPath(callId) {
+      return /databases/$(database)/documents/calls/$(callId);
+    }
+
+    function isServerMember(serverId) {
+      return isAuthenticated() &&
+             exists(serverPath(serverId)) &&
+             request.auth.uid in get(serverPath(serverId)).data.memberIds;
+    }
+
+    function isServerAdminOrOwnerData(srv) {
+      return srv.ownerId == request.auth.uid ||
+             (request.auth.uid in srv.memberIds &&
+              srv.roles is map &&
+              srv.roles.get(request.auth.uid, '') in ['owner', 'admin']);
+    }
+
+    function isServerAdminOrOwner(serverId) {
+      return isAuthenticated() &&
+             exists(serverPath(serverId)) &&
+             isServerAdminOrOwnerData(get(serverPath(serverId)).data);
+    }
+
+    function isDocServerAdminOrOwner() {
+      return isAuthenticated() && isServerAdminOrOwnerData(resource.data);
+    }
+
+    function isCreatingServerOwnerInBatch(serverId) {
+      return isAuthenticated() &&
+             !exists(serverPath(serverId)) &&
+             existsAfter(serverPath(serverId)) &&
+             getAfter(serverPath(serverId)).data.ownerId == request.auth.uid;
+    }
+
+    function isConversationParticipant(conversationId) {
+      return isAuthenticated() &&
+             exists(conversationPath(conversationId)) &&
+             request.auth.uid in get(conversationPath(conversationId)).data.participantIds;
+    }
+
+    function isUserInDmId(conversationId) {
+      return conversationId.matches('^dm_' + request.auth.uid + '_[^_]+$') ||
+             conversationId.matches('^dm_[^_]+_' + request.auth.uid + '$');
+    }
+
+    function matchesDmId(conversationId, participantIds) {
+      let a = participantIds[0];
+      let b = participantIds[1];
+      return (a < b && conversationId == 'dm_' + a + '_' + b) ||
+             (b < a && conversationId == 'dm_' + b + '_' + a);
+    }
+
+    function isCallParticipantData(c) {
+      return c.callerId == request.auth.uid || c.calleeId == request.auth.uid;
+    }
+
+    function isCallParticipant(callId) {
+      return isAuthenticated() &&
+             exists(callPath(callId)) &&
+             isCallParticipantData(get(callPath(callId)).data);
+    }
+
+    function isCallCaller(callId) {
+      return isAuthenticated() &&
+             exists(callPath(callId)) &&
+             get(callPath(callId)).data.callerId == request.auth.uid;
+    }
+
+    function isCallCallee(callId) {
+      return isAuthenticated() &&
+             exists(callPath(callId)) &&
+             get(callPath(callId)).data.calleeId == request.auth.uid;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      let fields = [
+        'uid', 'username', 'displayName', 'displayNameLower', 'photoURL',
+        'status', 'statusText', 'about', 'bannerColor', 'accentColor',
+        'lastSeen', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             data.uid == uid &&
+             isNonEmptyString(data.uid, 1, 128) &&
+             isValidUsernameFormat(data.username) &&
+             isNonEmptyString(data.displayName, 1, 40) &&
+             isNonEmptyString(data.displayNameLower, 1, 80) &&
+             data.displayNameLower.matches('^[^A-Z]*$') &&
+             isValidOptionalUrl(data.photoURL) &&
+             data.status in ['online', 'idle', 'dnd', 'offline'] &&
+             data.statusText is string && data.statusText.size() <= 80 &&
+             data.about is string && data.about.size() <= 190 &&
+             isValidHexColor(data.bannerColor) &&
+             isValidHexColor(data.accentColor) &&
+             data.lastSeen is timestamp &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameDoc(data) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+             data.keys().hasOnly(['uid', 'createdAt']) &&
+             isNonEmptyString(data.uid, 1, 128) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidInvite(data, code) {
+      let fields = [
+        'code', 'serverId', 'serverName', 'serverIconURL',
+        'serverIconColor', 'createdBy', 'createdAt'
+      ];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             data.code == code &&
+             isValidInviteCode(data.code) &&
+             isNonEmptyString(data.serverId, 1, 128) &&
+             isNonEmptyString(data.serverName, 2, 60) &&
+             isValidOptionalUrl(data.serverIconURL) &&
+             isValidHexColor(data.serverIconColor) &&
+             isNonEmptyString(data.createdBy, 1, 128) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidServer(data) {
+      let fields = [
+        'name', 'description', 'iconURL', 'iconColor', 'ownerId',
+        'memberIds', 'roles', 'inviteCode', 'defaultChannelId',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             isNonEmptyString(data.name, 2, 60) &&
+             data.description is string && data.description.size() <= 200 &&
+             isValidOptionalUrl(data.iconURL) &&
+             isValidHexColor(data.iconColor) &&
+             isNonEmptyString(data.ownerId, 1, 128) &&
+             data.memberIds is list &&
+             data.memberIds.size() >= 1 &&
+             data.memberIds.size() <= 500 &&
+             data.ownerId in data.memberIds &&
+             data.roles is map &&
+             data.roles.size() >= 1 &&
+             data.roles.size() <= 500 &&
+             data.roles.get(data.ownerId, '') == 'owner' &&
+             data.roles.values().hasOnly(['owner', 'admin', 'member']) &&
+             isValidInviteCode(data.inviteCode) &&
+             isNonEmptyString(data.defaultChannelId, 1, 128) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceUser(entry) {
+      let fields = ['displayName', 'photoURL', 'muted', 'joinedAt'];
+      return entry is map &&
+             entry.keys().hasAll(fields) &&
+             entry.keys().hasOnly(fields) &&
+             isNonEmptyString(entry.displayName, 1, 40) &&
+             isValidOptionalUrl(entry.photoURL) &&
+             entry.muted is bool &&
+             isValidEpochMs(entry.joinedAt);
+    }
+
+    function isValidChannel(data) {
+      let required = [
+        'name', 'type', 'category', 'topic', 'position',
+        'lastMessage', 'lastSenderId', 'activeVoiceUsers',
+        'createdBy', 'createdAt', 'updatedAt'
+      ];
+      let allowed = [
+        'name', 'type', 'category', 'topic', 'position',
+        'lastMessage', 'lastSenderId', 'lastMessageAt', 'activeVoiceUsers',
+        'createdBy', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(required) &&
+             data.keys().hasOnly(allowed) &&
+             isNonEmptyString(data.name, 1, 40) &&
+             data.type in ['text', 'voice'] &&
+             data.category is string && data.category.size() <= 40 &&
+             data.topic is string && data.topic.size() <= 160 &&
+             data.position is number && data.position >= 0 && data.position <= 10000 &&
+             data.lastMessage is string && data.lastMessage.size() <= 120 &&
+             data.lastSenderId is string && data.lastSenderId.size() <= 128 &&
+             (!('lastMessageAt' in data) || data.lastMessageAt is timestamp) &&
+             data.activeVoiceUsers is map && data.activeVoiceUsers.size() <= 100 &&
+             isNonEmptyString(data.createdBy, 1, 128) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidReplyTo(replyTo) {
+      return replyTo == null ||
+             (replyTo is map &&
+              replyTo.keys().hasAll(['id', 'senderDisplayName', 'text']) &&
+              replyTo.keys().hasOnly(['id', 'senderDisplayName', 'text']) &&
+              isNonEmptyString(replyTo.id, 1, 128) &&
+              isNonEmptyString(replyTo.senderDisplayName, 1, 40) &&
+              replyTo.text is string && replyTo.text.size() <= 120);
+    }
+
+    function isValidMessage(data) {
+      let fields = [
+        'text', 'senderId', 'senderUsername', 'senderDisplayName',
+        'senderPhotoURL', 'replyTo', 'reactions', 'pinned',
+        'editedAt', 'imageURL', 'createdAt'
+      ];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             data.text is string && data.text.size() <= 4000 &&
+             isValidOptionalUrl(data.imageURL) &&
+             (data.text.size() > 0 || data.imageURL.size() > 0) &&
+             isNonEmptyString(data.senderId, 1, 128) &&
+             isNonEmptyString(data.senderUsername, 1, 30) &&
+             isNonEmptyString(data.senderDisplayName, 1, 40) &&
+             isValidOptionalUrl(data.senderPhotoURL) &&
+             isValidReplyTo(data.replyTo) &&
+             data.reactions is map && data.reactions.size() <= 40 &&
+             data.pinned is bool &&
+             (data.editedAt == null || data.editedAt is timestamp) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidTyping(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'displayName', 'updatedAt']) &&
+             data.uid == uid &&
+             isNonEmptyString(data.displayName, 1, 40) &&
+             isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidConversation(data) {
+      let dmFields = [
+        'type', 'participantIds', 'ownerId', 'createdAt',
+        'updatedAt', 'lastMessage', 'lastSenderId', 'unreadCounts'
+      ];
+      let groupFields = [
+        'type', 'name', 'participantIds', 'ownerId', 'createdAt',
+        'updatedAt', 'lastMessage', 'lastSenderId', 'unreadCounts'
+      ];
+      let commonValid =
+        isNonEmptyString(data.ownerId, 1, 128) &&
+        data.participantIds is list &&
+        data.participantIds.size() >= 2 &&
+        data.participantIds.size() <= 50 &&
+        data.lastMessage is string && data.lastMessage.size() <= 120 &&
+        data.lastSenderId is string && data.lastSenderId.size() <= 128 &&
+        data.unreadCounts is map && data.unreadCounts.size() <= 50 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+      return commonValid &&
+             ((data.type == 'dm' &&
+               data.keys().hasAll(dmFields) &&
+               data.keys().hasOnly(dmFields) &&
+               data.participantIds.size() == 2 &&
+               data.participantIds[0] != data.participantIds[1]) ||
+              (data.type == 'group' &&
+               data.keys().hasAll(groupFields) &&
+               data.keys().hasOnly(groupFields) &&
+               isNonEmptyString(data.name, 1, 60)));
+    }
+
+    function isValidSdp(sdpObj, expectedType) {
+      return sdpObj is map &&
+             sdpObj.keys().hasAll(['type', 'sdp']) &&
+             sdpObj.keys().hasOnly(['type', 'sdp']) &&
+             sdpObj.type == expectedType &&
+             isNonEmptyString(sdpObj.sdp, 1, 65536);
+    }
+
+    function isValidCall(data) {
+      let required = [
+        'conversationId', 'callerId', 'callerName', 'callerPhoto',
+        'calleeId', 'calleeName', 'video', 'offer', 'status', 'createdAt'
+      ];
+      let allowed = [
+        'conversationId', 'callerId', 'callerName', 'callerPhoto',
+        'calleeId', 'calleeName', 'video', 'offer', 'answer', 'status', 'createdAt'
+      ];
+      return data.keys().hasAll(required) &&
+             data.keys().hasOnly(allowed) &&
+             isNonEmptyString(data.conversationId, 1, 128) &&
+             isNonEmptyString(data.callerId, 1, 128) &&
+             isNonEmptyString(data.callerName, 1, 40) &&
+             isValidOptionalUrl(data.callerPhoto) &&
+             isNonEmptyString(data.calleeId, 1, 128) &&
+             data.calleeId != data.callerId &&
+             isNonEmptyString(data.calleeName, 1, 40) &&
+             data.video is bool &&
+             isValidSdp(data.offer, 'offer') &&
+             (!('answer' in data) || isValidSdp(data.answer, 'answer')) &&
+             data.status in ['ringing', 'accepted', 'declined', 'ended'] &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidIceCandidate(data) {
+      let allowed = ['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment'];
+      return data.keys().hasAll(['candidate']) &&
+             data.keys().hasOnly(allowed) &&
+             data.candidate is string && data.candidate.size() <= 2048 &&
+             (!('sdpMid' in data) || data.sdpMid == null ||
+              (data.sdpMid is string && data.sdpMid.size() <= 64)) &&
+             (!('sdpMLineIndex' in data) || data.sdpMLineIndex == null ||
+              (data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 100)) &&
+             (!('usernameFragment' in data) || data.usernameFragment == null ||
+              (data.usernameFragment is string && data.usernameFragment.size() <= 256));
+    }
+
+    // Shared message update validator for both server channels and conversations.
+    function isValidMessageUpdate() {
+      let diff = request.resource.data.diff(resource.data).affectedKeys();
+      return isValidMessage(request.resource.data) &&
+             areImmutableFieldsUnchanged([
+               'senderId', 'senderUsername', 'senderDisplayName',
+               'senderPhotoURL', 'replyTo', 'imageURL', 'createdAt'
+             ]) &&
+             (
+               // Sender editing message text.
+               (resource.data.senderId == request.auth.uid &&
+                diff.hasOnly(['text', 'editedAt']) &&
+                request.resource.data.editedAt == request.time &&
+                request.resource.data.text.size() > 0) ||
+               // Member/participant toggling a single reaction emoji key.
+               (diff.hasOnly(['reactions']) &&
+                request.resource.data.reactions.diff(resource.data.reactions).affectedKeys().size() == 1) ||
+               // Member/participant toggling pinned state.
+               diff.hasOnly(['pinned'])
+             );
+    }
+
+    // ===============================================================
+    // 1. Users (Public profiles only — NO PII)
+    // ===============================================================
+
+    match /users/{uid} {
+      allow read: if isAuthenticated();
+
+      allow create: if isOwner(uid) &&
+                       isValidUser(request.resource.data, uid) &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time &&
+                       request.resource.data.lastSeen == request.time &&
+                       // Must atomically reserve the chosen username in the same transaction.
+                       existsAfter(usernamePath(request.resource.data.username)) &&
+                       getAfter(usernamePath(request.resource.data.username)).data.uid == uid;
+
+      allow update: if isOwner(uid) &&
+                       isValidUser(request.resource.data, uid) &&
+                       areImmutableFieldsUnchanged(['uid', 'createdAt', 'accentColor']) &&
+                       request.resource.data.lastSeen == request.time &&
+                       (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['updatedAt']) ||
+                        request.resource.data.updatedAt == request.time) &&
+                       // If username changes, release the old reservation and claim the new one atomically.
+                       (request.resource.data.username == resource.data.username ||
+                        (existsAfter(usernamePath(request.resource.data.username)) &&
+                         getAfter(usernamePath(request.resource.data.username)).data.uid == uid &&
+                         !existsAfter(usernamePath(resource.data.username))));
+
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // 2. Username Reservations
+    // ===============================================================
+
+    match /usernames/{username} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+
+      allow create: if isAuthenticated() &&
+                       isValidUsernameFormat(username) &&
+                       isValidUsernameDoc(request.resource.data) &&
+                       request.resource.data.uid == request.auth.uid &&
+                       request.resource.data.createdAt == request.time &&
+                       !exists(usernamePath(username));
+
+      allow update: if false;
+
+      allow delete: if isAuthenticated() &&
+                       resource.data.uid == request.auth.uid;
+    }
+
+    // ===============================================================
+    // 3. Server Invites (get by code only — list disabled)
+    // ===============================================================
+
+    match /invites/{code} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+
+      allow create: if isAuthenticated() &&
+                       isValidInviteCode(code) &&
+                       isValidInvite(request.resource.data, code) &&
+                       request.resource.data.createdBy == request.auth.uid &&
+                       request.resource.data.createdAt == request.time &&
+                       (isServerAdminOrOwner(request.resource.data.serverId) ||
+                        isCreatingServerOwnerInBatch(request.resource.data.serverId)) &&
+                       // Ensure the server's active inviteCode matches this invite after the batch.
+                       existsAfter(serverPath(request.resource.data.serverId)) &&
+                       getAfter(serverPath(request.resource.data.serverId)).data.inviteCode == code;
+
+      allow update: if false;
+
+      allow delete: if isAuthenticated() &&
+                       isServerAdminOrOwner(resource.data.serverId);
+    }
+
+    // ===============================================================
+    // 4. Servers & Subcollections
+    // ===============================================================
+
+    match /servers/{serverId} {
+      allow read: if isAuthenticated() &&
+                     request.auth.uid in resource.data.memberIds;
+
+      allow create: if isAuthenticated() &&
+                       isValidServer(request.resource.data) &&
+                       request.resource.data.ownerId == request.auth.uid &&
+                       request.resource.data.memberIds == [request.auth.uid] &&
+                       request.resource.data.roles.keys().hasOnly([request.auth.uid]) &&
+                       request.resource.data.roles[request.auth.uid] == 'owner' &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time &&
+                       // Must create matching invite in the same batch.
+                       existsAfter(invitePath(request.resource.data.inviteCode)) &&
+                       getAfter(invitePath(request.resource.data.inviteCode)).data.serverId == serverId;
+
+      allow update: if isAuthenticated() &&
+                       isValidServer(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'defaultChannelId']) &&
+                       request.resource.data.updatedAt == request.time &&
+                       (
+                         // (a1) Owner/admin updating server metadata or rotating invite code.
+                         (isDocServerAdminOrOwner() &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['name', 'description', 'iconURL', 'iconColor', 'inviteCode', 'updatedAt']) &&
+                          (request.resource.data.inviteCode == resource.data.inviteCode ||
+                           (existsAfter(invitePath(request.resource.data.inviteCode)) &&
+                            getAfter(invitePath(request.resource.data.inviteCode)).data.serverId == serverId))) ||
+
+                         // (a2) Owner updating member roles (cannot downgrade self or touch non-members).
+                         (resource.data.ownerId == request.auth.uid &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['roles', 'updatedAt']) &&
+                          request.resource.data.roles.diff(resource.data.roles).addedKeys().size() == 0 &&
+                          request.resource.data.roles.diff(resource.data.roles).removedKeys().size() == 0 &&
+                          request.resource.data.roles.diff(resource.data.roles).changedKeys().size() == 1 &&
+                          request.resource.data.roles.diff(resource.data.roles).changedKeys()
+                            .hasOnly(resource.data.memberIds)) ||
+
+                         // (a3) Owner kicking a single non-owner member.
+                         (resource.data.ownerId == request.auth.uid &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['memberIds', 'roles', 'updatedAt']) &&
+                          request.resource.data.memberIds.size() == resource.data.memberIds.size() - 1 &&
+                          resource.data.memberIds.hasAll(request.resource.data.memberIds) &&
+                          request.resource.data.roles.diff(resource.data.roles).addedKeys().size() == 0 &&
+                          request.resource.data.roles.diff(resource.data.roles).changedKeys().size() == 0 &&
+                          request.resource.data.roles.diff(resource.data.roles).removedKeys().size() == 1 &&
+                          request.resource.data.roles.size() == request.resource.data.memberIds.size() &&
+                          request.resource.data.roles.keys().hasAll(request.resource.data.memberIds)) ||
+
+                         // (b) Self-join with a valid invite code pointing to this server.
+                         (!(request.auth.uid in resource.data.memberIds) &&
+                          request.auth.uid in request.resource.data.memberIds &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['memberIds', 'roles', 'updatedAt']) &&
+                          request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1 &&
+                          request.resource.data.memberIds.hasAll(resource.data.memberIds) &&
+                          request.resource.data.roles.diff(resource.data.roles).addedKeys().hasOnly([request.auth.uid]) &&
+                          request.resource.data.roles.diff(resource.data.roles).addedKeys().size() == 1 &&
+                          request.resource.data.roles.diff(resource.data.roles).removedKeys().size() == 0 &&
+                          request.resource.data.roles.diff(resource.data.roles).changedKeys().size() == 0 &&
+                          request.resource.data.roles[request.auth.uid] == 'member' &&
+                          exists(invitePath(resource.data.inviteCode)) &&
+                          get(invitePath(resource.data.inviteCode)).data.serverId == serverId) ||
+
+                         // (c) Self-leave by a non-owner member.
+                         (request.auth.uid in resource.data.memberIds &&
+                          request.auth.uid != resource.data.ownerId &&
+                          !(request.auth.uid in request.resource.data.memberIds) &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['memberIds', 'roles', 'updatedAt']) &&
+                          request.resource.data.memberIds.size() == resource.data.memberIds.size() - 1 &&
+                          resource.data.memberIds.hasAll(request.resource.data.memberIds) &&
+                          request.resource.data.roles.diff(resource.data.roles).removedKeys().hasOnly([request.auth.uid]) &&
+                          request.resource.data.roles.diff(resource.data.roles).addedKeys().size() == 0 &&
+                          request.resource.data.roles.diff(resource.data.roles).changedKeys().size() == 0 &&
+                          !(request.auth.uid in request.resource.data.roles))
+                       );
+
+      allow delete: if isAuthenticated() &&
+                       resource.data.ownerId == request.auth.uid;
+
+      // -------------------------------------------------------------
+      // 5. Server Channels
+      // -------------------------------------------------------------
+
+      match /channels/{channelId} {
+        allow read: if isServerMember(serverId);
+
+        allow create: if isAuthenticated() &&
+                         isValidChannel(request.resource.data) &&
+                         request.resource.data.createdBy == request.auth.uid &&
+                         request.resource.data.createdAt == request.time &&
+                         request.resource.data.updatedAt == request.time &&
+                         (!('lastMessageAt' in request.resource.data) ||
+                          request.resource.data.lastMessageAt == request.time) &&
+                         request.resource.data.activeVoiceUsers.size() == 0 &&
+                         (isServerAdminOrOwner(serverId) ||
+                          isCreatingServerOwnerInBatch(serverId));
+
+        allow update: if isAuthenticated() &&
+                         isValidChannel(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['createdBy', 'createdAt', 'type']) &&
+                         (
+                           // (a) Server owner/admin updating channel metadata.
+                           (isServerAdminOrOwner(serverId) &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['name', 'topic', 'category', 'position', 'updatedAt']) &&
+                            request.resource.data.updatedAt == request.time) ||
+
+                           // (b) Server member updating last-message preview when sending a message.
+                           (isServerMember(serverId) &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['lastMessage', 'lastSenderId', 'lastMessageAt', 'updatedAt']) &&
+                            request.resource.data.lastSenderId == request.auth.uid &&
+                            request.resource.data.lastMessageAt == request.time &&
+                            request.resource.data.updatedAt == request.time) ||
+
+                           // (c) Server member joining, muting, or leaving voice under their own UID key only.
+                           (isServerMember(serverId) &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['activeVoiceUsers']) &&
+                            request.resource.data.activeVoiceUsers.diff(resource.data.activeVoiceUsers)
+                              .affectedKeys().hasOnly([request.auth.uid]) &&
+                            (!(request.auth.uid in request.resource.data.activeVoiceUsers) ||
+                             isValidVoiceUser(request.resource.data.activeVoiceUsers[request.auth.uid])))
+                         );
+
+        allow delete: if isServerAdminOrOwner(serverId);
+
+        // -----------------------------------------------------------
+        // 6. Channel Messages
+        // -----------------------------------------------------------
+
+        match /messages/{messageId} {
+          allow read: if isServerMember(serverId);
+
+          allow create: if isAuthenticated() &&
+                           isValidMessage(request.resource.data) &&
+                           request.resource.data.senderId == request.auth.uid &&
+                           request.resource.data.pinned == false &&
+                           request.resource.data.editedAt == null &&
+                           request.resource.data.reactions.size() == 0 &&
+                           request.resource.data.createdAt == request.time &&
+                           ((isServerMember(serverId) && exists(channelPath(serverId, channelId))) ||
+                            (isCreatingServerOwnerInBatch(serverId) &&
+                             existsAfter(channelPath(serverId, channelId))));
+
+          allow update: if isServerMember(serverId) &&
+                           isValidMessageUpdate();
+
+          allow delete: if isServerMember(serverId) &&
+                           (resource.data.senderId == request.auth.uid ||
+                            isServerAdminOrOwner(serverId));
+        }
+
+        // -----------------------------------------------------------
+        // 7. Channel Typing Indicators
+        // -----------------------------------------------------------
+
+        match /typing/{uid} {
+          allow read: if isServerMember(serverId);
+
+          allow create: if isServerMember(serverId) &&
+                           exists(channelPath(serverId, channelId)) &&
+                           request.auth.uid == uid &&
+                           isValidTyping(request.resource.data, uid);
+
+          allow update: if isServerMember(serverId) &&
+                           request.auth.uid == uid &&
+                           isValidTyping(request.resource.data, uid);
+
+          allow delete: if isServerMember(serverId) &&
+                           request.auth.uid == uid;
+        }
+      }
+    }
+
+    // ===============================================================
+    // 8. Conversations (DMs & Group Chats)
+    // ===============================================================
+
+    match /conversations/{conversationId} {
+      // Allow get before creation ONLY for deterministic dm_<uidA>_<uidB> containing caller's exact UID.
+      allow get: if isAuthenticated() &&
+                    ((resource == null && isUserInDmId(conversationId)) ||
+                     (resource != null && request.auth.uid in resource.data.participantIds));
+
+      allow list: if isAuthenticated() &&
+                     request.auth.uid in resource.data.participantIds;
+
+      allow create: if isAuthenticated() &&
+                       isValidConversation(request.resource.data) &&
+                       request.resource.data.ownerId == request.auth.uid &&
+                       request.auth.uid in request.resource.data.participantIds &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time &&
+                       ((request.resource.data.type == 'dm' &&
+                         matchesDmId(conversationId, request.resource.data.participantIds)) ||
+                        (request.resource.data.type == 'group' &&
+                         request.resource.data.participantIds.size() >= 3));
+
+      allow update: if isAuthenticated() &&
+                       request.auth.uid in resource.data.participantIds &&
+                       isValidConversation(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['type', 'ownerId', 'createdAt']) &&
+                       (
+                         // (a) Participant sending a message (updates preview + unreadCounts).
+                         (request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['lastMessage', 'lastSenderId', 'updatedAt', 'unreadCounts']) &&
+                          request.resource.data.lastSenderId == request.auth.uid &&
+                          request.resource.data.updatedAt == request.time) ||
+
+                         // (b) Participant clearing only their own unread counter.
+                         (request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['unreadCounts']) &&
+                          request.resource.data.unreadCounts.diff(resource.data.unreadCounts)
+                            .affectedKeys().hasOnly([request.auth.uid]) &&
+                          request.resource.data.unreadCounts.get(request.auth.uid, 0) == 0) ||
+
+                         // (c) Group owner renaming group or managing members (owner stays in group).
+                         (resource.data.type == 'group' &&
+                          resource.data.ownerId == request.auth.uid &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['name', 'participantIds', 'updatedAt']) &&
+                          resource.data.ownerId in request.resource.data.participantIds &&
+                          request.resource.data.updatedAt == request.time) ||
+
+                         // (d) Non-owner leaving a group (removing only themselves).
+                         (resource.data.type == 'group' &&
+                          resource.data.ownerId != request.auth.uid &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['participantIds', 'updatedAt']) &&
+                          !(request.auth.uid in request.resource.data.participantIds) &&
+                          request.resource.data.participantIds.size() == resource.data.participantIds.size() - 1 &&
+                          resource.data.participantIds.hasAll(request.resource.data.participantIds) &&
+                          request.resource.data.updatedAt == request.time)
+                       );
+
+      allow delete: if false;
+
+      // -------------------------------------------------------------
+      // 9. Conversation Messages
+      // -------------------------------------------------------------
+
+      match /messages/{messageId} {
+        allow read: if isConversationParticipant(conversationId);
+
+        allow create: if isConversationParticipant(conversationId) &&
+                         isValidMessage(request.resource.data) &&
+                         request.resource.data.senderId == request.auth.uid &&
+                         request.resource.data.pinned == false &&
+                         request.resource.data.editedAt == null &&
+                         request.resource.data.reactions.size() == 0 &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update: if isConversationParticipant(conversationId) &&
+                         isValidMessageUpdate();
+
+        allow delete: if isConversationParticipant(conversationId) &&
+                         resource.data.senderId == request.auth.uid;
+      }
+
+      // -------------------------------------------------------------
+      // 10. Conversation Typing Indicators
+      // -------------------------------------------------------------
+
+      match /typing/{uid} {
+        allow read: if isConversationParticipant(conversationId);
+
+        allow create: if isConversationParticipant(conversationId) &&
+                         request.auth.uid == uid &&
+                         isValidTyping(request.resource.data, uid);
+
+        allow update: if isConversationParticipant(conversationId) &&
+                         request.auth.uid == uid &&
+                         isValidTyping(request.resource.data, uid);
+
+        allow delete: if isConversationParticipant(conversationId) &&
+                         request.auth.uid == uid;
+      }
+    }
+
+    // ===============================================================
+    // 11. WebRTC Calls & ICE Candidates
+    // ===============================================================
+
+    match /calls/{callId} {
+      allow read: if isAuthenticated() &&
+                     (resource.data.callerId == request.auth.uid ||
+                      resource.data.calleeId == request.auth.uid);
+
+      allow create: if isAuthenticated() &&
+                       isValidCall(request.resource.data) &&
+                       request.resource.data.callerId == request.auth.uid &&
+                       request.resource.data.status == 'ringing' &&
+                       !('answer' in request.resource.data) &&
+                       request.resource.data.createdAt == request.time &&
+                       // Both caller and callee must share the referenced conversation.
+                       isConversationParticipant(request.resource.data.conversationId) &&
+                       request.resource.data.calleeId in
+                         get(conversationPath(request.resource.data.conversationId)).data.participantIds;
+
+      allow update: if isAuthenticated() &&
+                       isValidCall(request.resource.data) &&
+                       areImmutableFieldsUnchanged([
+                         'conversationId', 'callerId', 'callerName', 'callerPhoto',
+                         'calleeId', 'calleeName', 'video', 'offer', 'createdAt'
+                       ]) &&
+                       (
+                         // Callee accepting a ringing call with a valid SDP answer.
+                         (resource.data.calleeId == request.auth.uid &&
+                          resource.data.status == 'ringing' &&
+                          request.resource.data.status == 'accepted' &&
+                          'answer' in request.resource.data &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['answer', 'status'])) ||
+
+                         // Callee declining a ringing call.
+                         (resource.data.calleeId == request.auth.uid &&
+                          resource.data.status == 'ringing' &&
+                          request.resource.data.status == 'declined' &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['status'])) ||
+
+                         // Either participant ending a ringing or accepted call.
+                         ((resource.data.callerId == request.auth.uid ||
+                           resource.data.calleeId == request.auth.uid) &&
+                          resource.data.status in ['ringing', 'accepted'] &&
+                          request.resource.data.status == 'ended' &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['status']))
+                       );
+
+      allow delete: if false;
+
+      match /callerCandidates/{candidateId} {
+        allow read: if isCallParticipant(callId);
+        allow create: if isCallCaller(callId) && isValidIceCandidate(request.resource.data);
+        allow update, delete: if false;
+      }
+
+      match /calleeCandidates/{candidateId} {
+        allow read: if isCallParticipant(callId);
+        allow create: if isCallCallee(callId) && isValidIceCandidate(request.resource.data);
+        allow update, delete: if false;
+      }
+    }
+
+    // ===============================================================
+    // 12. Default Deny Catch-All
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

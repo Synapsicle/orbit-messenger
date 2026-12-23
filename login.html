@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#1e1f22">
+  <title>Orbit — Sign in</title>
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body class="auth-page">
+  <main class="auth-card">
+    <div class="auth-brand">
+      <span class="auth-logo">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="4"/>
+          <ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-24 12 12)"/>
+        </svg>
+      </span>
+      <span>orbit</span>
+    </div>
+    <h1 id="auth-title">Welcome back!</h1>
+    <p id="auth-description" class="auth-description">We're so excited to see you again!</p>
+    <div id="auth-error" class="inline-error hidden" role="alert"></div>
+    <form id="auth-form" class="auth-form">
+      <label id="name-label" class="hidden">
+        Display Name
+        <input id="display-name" class="field" autocomplete="name" maxlength="40" placeholder="How should people call you?">
+      </label>
+      <label>
+        Email <span class="req">*</span>
+        <input id="email" class="field" type="email" autocomplete="email" required placeholder="you@example.com">
+      </label>
+      <label>
+        Password <span class="req">*</span>
+        <input id="password" class="field" type="password" autocomplete="current-password" minlength="6" required placeholder="At least 6 characters">
+      </label>
+      <button id="auth-submit" class="btn btn-primary auth-submit" type="submit">Log In</button>
+    </form>
+    <div class="auth-or"><span>OR</span></div>
+    <button id="google-button" class="btn btn-google" type="button">
+      <span class="google-g">G</span> Continue with Google
+    </button>
+    <p class="auth-switch">
+      <span id="switch-copy">Need an account?</span>
+      <button id="switch-mode" class="text-link" type="button">Register</button>
+    </p>
+  </main>
+  <script type="module" src="./js/auth.js"></script>
+</body>
+</html>
