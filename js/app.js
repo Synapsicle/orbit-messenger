@@ -2571,7 +2571,16 @@ function openCreateChannelModal(defaultType = "text") {
       </label>
       <label>Channel Name<input id="ch-name" class="field" required maxlength="40" placeholder="new-channel"></label>
       <label>Topic (optional)<input id="ch-topic" class="field" maxlength="160" placeholder="What is this channel about?"></label>
+      <label id="ch-readonly-wrap" class="toggle-row${defaultType === "voice" ? " hidden" : ""}">
+        <input id="ch-readonly" type="checkbox">
+        <span>Read-only (only staff can post)</span>
+      </label>
     `;
+    const typeSelect = form.querySelector("#ch-type");
+    const readonlyWrap = form.querySelector("#ch-readonly-wrap");
+    typeSelect.addEventListener("change", () => {
+      readonlyWrap.classList.toggle("hidden", typeSelect.value === "voice");
+    });
     const actions = document.createElement("div");
     actions.className = "modal-actions";
     const cancel = document.createElement("button");
@@ -2597,6 +2606,7 @@ function openCreateChannelModal(defaultType = "text") {
           name,
           type,
           topic,
+          readOnly: type === "text" && modal.querySelector("#ch-readonly").checked,
           position: channels.length
         });
         close();
@@ -2616,6 +2626,7 @@ function openEditChannelModal(channel) {
     form.innerHTML = `
       <label>Channel Name<input id="edit-ch-name" class="field" required maxlength="40" value="${channel.name.replace(/"/g, "&quot;")}"></label>
       <label>Topic<input id="edit-ch-topic" class="field" maxlength="160" value="${(channel.topic || "").replace(/"/g, "&quot;")}"></label>
+      ${channel.type === "voice" ? "" : `<label class="toggle-row"><input id="edit-ch-readonly" type="checkbox"${channel.readOnly ? " checked" : ""}><span>Read-only (only staff can post)</span></label>`}
     `;
     const actions = document.createElement("div");
     actions.className = "modal-actions";
@@ -2674,7 +2685,10 @@ function openEditChannelModal(channel) {
         await updateChannel(activeServer.id, channel.id, {
           name: modal.querySelector("#edit-ch-name").value,
           topic: modal.querySelector("#edit-ch-topic").value,
-          type: channel.type
+          type: channel.type,
+          ...(channel.type === "voice"
+            ? {}
+            : { readOnly: modal.querySelector("#edit-ch-readonly").checked })
         });
         close();
         toast("Channel updated.", "success");

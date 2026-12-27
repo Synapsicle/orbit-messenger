@@ -73,9 +73,9 @@ test("pin and unpin controls are hidden from channel members without permission"
   );
 });
 
-test("default server orbit-hq uses implicit membership and blocks spoof, leave, kick, and delete", () => {
+test("default server uses implicit membership and blocks spoof, leave, kick, and delete", () => {
   const defaultFn = getRuleFunction("isDefaultServer");
-  assert.match(defaultFn, /serverId\s*==\s*'orbit-hq'/);
+  assert.match(defaultFn, /serverId\s*==\s*'L5cWgow0lmowGcZwUsNC'/);
 
   const memberFn = getRuleFunction("isServerMember");
   assert.match(memberFn, /isDefaultServer\(serverId\)/);

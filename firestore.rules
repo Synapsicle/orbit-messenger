@@ -231,7 +231,7 @@ service cloud.firestore {
     }
 
     function isDefaultServer(serverId) {
-      return serverId == 'orbit-hq';
+      return serverId == 'L5cWgow0lmowGcZwUsNC';
     }
 
     function isServerMember(serverId) {
