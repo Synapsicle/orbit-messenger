@@ -241,9 +241,35 @@ service cloud.firestore {
               request.auth.uid in get(serverPath(serverId)).data.memberIds);
     }
 
+    function serverMutePath(serverId, uid) {
+      return /databases/$(database)/documents/servers/$(serverId)/mutes/$(uid);
+    }
+
+    function channelCooldownPath(serverId, channelId, uid) {
+      return /databases/$(database)/documents/servers/$(serverId)/channels/$(channelId)/cooldowns/$(uid);
+    }
+
+    function isServerMuted(serverId, uid) {
+      let ref = serverMutePath(serverId, uid);
+      return exists(ref) &&
+             (get(ref).data.expiresAt == null || get(ref).data.expiresAt > request.time);
+    }
+
+    function passesChannelSlowmode(serverId, channelId) {
+      let seconds = get(channelPath(serverId, channelId)).data.get('slowmodeSeconds', 0);
+      let cdRef = channelCooldownPath(serverId, channelId, request.auth.uid);
+      return seconds <= 0 ||
+             hasServerPermission(serverId, 'manageMessages') ||
+             (existsAfter(cdRef) &&
+              getAfter(cdRef).data.lastMessageAt == request.time &&
+              (!exists(cdRef) ||
+               request.time >= get(cdRef).data.lastMessageAt + duration.value(seconds, 's')));
+    }
+
     function canPostInChannel(serverId, channelId) {
       let channelData = get(channelPath(serverId, channelId)).data;
       return isServerMember(serverId) &&
+             !isServerMuted(serverId, request.auth.uid) &&
              (channelData.get('readOnly', false) != true ||
               hasServerPermission(serverId, 'manageMessages'));
     }
@@ -482,7 +508,7 @@ service cloud.firestore {
         'createdBy', 'createdAt', 'updatedAt'
       ];
       let allowed = [
-        'name', 'type', 'category', 'topic', 'position', 'readOnly',
+        'name', 'type', 'category', 'topic', 'position', 'readOnly', 'slowmodeSeconds',
         'lastMessage', 'lastSenderId', 'lastMessageAt', 'activeVoiceUsers',
         'createdBy', 'createdAt', 'updatedAt'
       ];
@@ -494,6 +520,10 @@ service cloud.firestore {
              data.topic is string && data.topic.size() <= 160 &&
              data.position is number && data.position >= 0 && data.position <= 10000 &&
              (!('readOnly' in data) || data.readOnly is bool) &&
+             (!('slowmodeSeconds' in data) ||
+              (data.slowmodeSeconds is int &&
+               data.slowmodeSeconds >= 0 &&
+               data.slowmodeSeconds <= 3600)) &&
              data.lastMessage is string && data.lastMessage.size() <= 120 &&
              data.lastSenderId is string && data.lastSenderId.size() <= 128 &&
              (!('lastMessageAt' in data) || data.lastMessageAt is timestamp) &&
@@ -998,6 +1028,82 @@ service cloud.firestore {
                        !isDefaultServer(serverId) &&
                        resource.data.ownerId == request.auth.uid;
 
+      match /mutes/{uid} {
+        allow read: if isServerMember(serverId) &&
+                       (request.auth.uid == uid || hasServerPermission(serverId, 'manageMembers'));
+
+        allow create, update: if hasServerPermission(serverId, 'manageMembers') &&
+                                 uid != get(serverPath(serverId)).data.ownerId &&
+                                 request.resource.data.keys().hasAll(['uid', 'reason', 'mutedBy', 'expiresAt', 'createdAt']) &&
+                                 request.resource.data.keys().hasOnly(['uid', 'reason', 'mutedBy', 'expiresAt', 'createdAt']) &&
+                                 request.resource.data.uid == uid &&
+                                 request.resource.data.mutedBy == request.auth.uid &&
+                                 request.resource.data.reason is string &&
+                                 request.resource.data.reason.size() <= 200 &&
+                                 (request.resource.data.expiresAt == null ||
+                                  request.resource.data.expiresAt is timestamp) &&
+                                 request.resource.data.createdAt == request.time;
+
+        allow delete: if hasServerPermission(serverId, 'manageMembers');
+      }
+
+      match /reports/{reportId} {
+        allow read: if hasServerPermission(serverId, 'manageMessages') ||
+                       hasServerPermission(serverId, 'manageMembers');
+
+        allow create: if isServerMember(serverId) &&
+                         request.resource.data.keys().hasAll([
+                           'messageId', 'channelId', 'reportedUid', 'reporterId',
+                           'reason', 'status', 'createdAt'
+                         ]) &&
+                         request.resource.data.keys().hasOnly([
+                           'messageId', 'channelId', 'reportedUid', 'reporterId',
+                           'reason', 'status', 'createdAt'
+                         ]) &&
+                         isNonEmptyString(request.resource.data.messageId, 1, 128) &&
+                         isNonEmptyString(request.resource.data.channelId, 1, 128) &&
+                         isNonEmptyString(request.resource.data.reportedUid, 1, 128) &&
+                         request.resource.data.reporterId == request.auth.uid &&
+                         isNonEmptyString(request.resource.data.reason, 1, 300) &&
+                         request.resource.data.status == 'open' &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update: if (hasServerPermission(serverId, 'manageMessages') ||
+                          hasServerPermission(serverId, 'manageMembers')) &&
+                         areImmutableFieldsUnchanged([
+                           'messageId', 'channelId', 'reportedUid', 'reporterId',
+                           'reason', 'createdAt'
+                         ]) &&
+                         request.resource.data.diff(resource.data).affectedKeys()
+                           .hasOnly(['status', 'resolvedBy', 'resolvedAt']) &&
+                         request.resource.data.status in ['open', 'resolved', 'dismissed'] &&
+                         request.resource.data.resolvedBy == request.auth.uid &&
+                         request.resource.data.resolvedAt == request.time;
+
+        allow delete: if false;
+      }
+
+      match /auditLog/{entryId} {
+        allow read: if hasServerPermission(serverId, 'manageServer') ||
+                       hasServerPermission(serverId, 'manageMembers') ||
+                       hasServerPermission(serverId, 'manageMessages');
+
+        allow create: if (hasServerPermission(serverId, 'manageServer') ||
+                          hasServerPermission(serverId, 'manageMembers') ||
+                          hasServerPermission(serverId, 'manageMessages')) &&
+                         request.resource.data.keys().hasAll(['action', 'actorId', 'targetId', 'reason', 'createdAt']) &&
+                         request.resource.data.keys().hasOnly(['action', 'actorId', 'targetId', 'reason', 'createdAt']) &&
+                         isNonEmptyString(request.resource.data.action, 2, 40) &&
+                         request.resource.data.actorId == request.auth.uid &&
+                         request.resource.data.targetId is string &&
+                         request.resource.data.targetId.size() <= 160 &&
+                         request.resource.data.reason is string &&
+                         request.resource.data.reason.size() <= 300 &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update, delete: if false;
+      }
+
       match /roles/{roleId} {
         allow read: if isServerMember(serverId);
 
@@ -1046,11 +1152,12 @@ service cloud.firestore {
                            // (a) Server owner/admin updating channel metadata.
                            (hasServerPermission(serverId, 'manageChannels') &&
                             request.resource.data.diff(resource.data).affectedKeys()
-                              .hasOnly(['name', 'topic', 'category', 'position', 'readOnly', 'updatedAt']) &&
+                              .hasOnly(['name', 'topic', 'category', 'position', 'readOnly', 'slowmodeSeconds', 'updatedAt']) &&
                             request.resource.data.updatedAt == request.time) ||
 
                            // (b) Server member updating last-message preview when sending a message.
                            (isServerMember(serverId) &&
+                            !isServerMuted(serverId, request.auth.uid) &&
                             (resource.data.get('readOnly', false) != true ||
                              hasServerPermission(serverId, 'manageMessages')) &&
                             request.resource.data.diff(resource.data).affectedKeys()
@@ -1086,18 +1193,30 @@ service cloud.firestore {
                            request.resource.data.reactions.size() == 0 &&
                            request.resource.data.createdAt == request.time &&
                            ((exists(channelPath(serverId, channelId)) &&
-                             canPostInChannel(serverId, channelId)) ||
+                             canPostInChannel(serverId, channelId) &&
+                             passesChannelSlowmode(serverId, channelId)) ||
                             (isServerOwnerAfter(serverId) &&
                              existsAfter(channelPath(serverId, channelId))));
 
           allow update: if isServerMember(serverId) &&
-                           (isValidMessageUpdate() ||
+                           ((!isServerMuted(serverId, request.auth.uid) && isValidMessageUpdate()) ||
                             (hasServerPermission(serverId, 'manageMessages') &&
                              isValidMessagePinUpdate()));
 
           allow delete: if isServerMember(serverId) &&
                            (resource.data.senderId == request.auth.uid ||
                             hasServerPermission(serverId, 'manageMessages'));
+        }
+
+        match /cooldowns/{uid} {
+          allow read: if isServerMember(serverId) && request.auth.uid == uid;
+
+          allow create, update: if isServerMember(serverId) &&
+                                   request.auth.uid == uid &&
+                                   request.resource.data.keys().hasOnly(['lastMessageAt']) &&
+                                   request.resource.data.lastMessageAt == request.time;
+
+          allow delete: if false;
         }
 
         // -----------------------------------------------------------
@@ -1108,11 +1227,13 @@ service cloud.firestore {
           allow read: if isServerMember(serverId);
 
           allow create: if isServerMember(serverId) &&
+                           !isServerMuted(serverId, request.auth.uid) &&
                            exists(channelPath(serverId, channelId)) &&
                            request.auth.uid == uid &&
                            isValidTyping(request.resource.data, uid);
 
           allow update: if isServerMember(serverId) &&
+                           !isServerMuted(serverId, request.auth.uid) &&
                            request.auth.uid == uid &&
                            isValidTyping(request.resource.data, uid);
 

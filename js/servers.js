@@ -256,7 +256,7 @@ export async function createServer(ownerProfile, { name, description = "", iconU
 export async function createChannel(
   serverId,
   uid,
-  { name, type = "text", topic = "", category = "", position = 10, readOnly = false }
+  { name, type = "text", topic = "", category = "", position = 10, readOnly = false, slowmodeSeconds = 0 }
 ) {
   const safeType = type === "voice" ? "voice" : "text";
   const channelName =
@@ -278,6 +278,7 @@ export async function createChannel(
     topic: String(topic || "").trim().slice(0, 160),
     position: Number.isFinite(position) ? position : 10,
     readOnly: safeType === "text" && Boolean(readOnly),
+    slowmodeSeconds: safeType === "text" ? Math.max(0, Math.min(3600, Math.round(Number(slowmodeSeconds) || 0))) : 0,
     lastMessage: "",
     lastSenderId: "",
     activeVoiceUsers: {},
@@ -288,7 +289,7 @@ export async function createChannel(
   return ref.id;
 }
 
-export async function updateChannel(serverId, channelId, { name, topic, type, readOnly }) {
+export async function updateChannel(serverId, channelId, { name, topic, type, readOnly, slowmodeSeconds }) {
   const patch = { updatedAt: serverTimestamp() };
   if (typeof name === "string") {
     const clean = type === "voice" ? name.trim().slice(0, 40) : slugifyChannelName(name);
@@ -297,6 +298,9 @@ export async function updateChannel(serverId, channelId, { name, topic, type, re
   }
   if (typeof topic === "string") patch.topic = topic.trim().slice(0, 160);
   if (typeof readOnly === "boolean" && type !== "voice") patch.readOnly = readOnly;
+  if (typeof slowmodeSeconds === "number" && type !== "voice") {
+    patch.slowmodeSeconds = Math.max(0, Math.min(3600, Math.round(slowmodeSeconds)));
+  }
   await updateDoc(doc(db, "servers", serverId, "channels", channelId), patch);
 }
 

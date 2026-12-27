@@ -120,3 +120,14 @@ test("default server allows owner to assign/change/remove roles for implicit mem
     /\(isDefaultServer\(serverId\) && request\.resource\.data\.roles\.diff\(resource\.data\.roles\)\.affectedKeys\(\)\.size\(\) == 1/
   );
 });
+
+test("moderation rules cover mutes, reports, auditLog, and channel slowmode", () => {
+  assert.match(getRuleFunction("isServerMuted"), /serverMutePath\(serverId, uid\)/);
+  assert.match(getRuleFunction("passesChannelSlowmode"), /channelCooldownPath\(serverId, channelId, request\.auth\.uid\)/);
+  assert.match(getRuleFunction("canPostInChannel"), /!isServerMuted\(serverId, request\.auth\.uid\)/);
+  assert.match(compactRules, /match \/mutes\/\{uid\}/);
+  assert.match(compactRules, /match \/reports\/\{reportId\}/);
+  assert.match(compactRules, /match \/auditLog\/\{entryId\}/);
+  assert.match(compactRules, /match \/cooldowns\/\{uid\}/);
+  assert.match(compactRules, /allow update, delete: if false;/);
+});
