@@ -3101,6 +3101,10 @@ function openUserProfileModal() {
           <option value="dark"${themeSettings.theme === "dark" ? " selected" : ""}>Dark</option>
           <option value="light"${themeSettings.theme === "light" ? " selected" : ""}>Light</option>
           <option value="midnight"${themeSettings.theme === "midnight" ? " selected" : ""}>Midnight</option>
+          <option value="sunset"${themeSettings.theme === "sunset" ? " selected" : ""}>Sunset</option>
+          <option value="forest"${themeSettings.theme === "forest" ? " selected" : ""}>Forest</option>
+          <option value="ocean"${themeSettings.theme === "ocean" ? " selected" : ""}>Ocean</option>
+          <option value="sakura"${themeSettings.theme === "sakura" ? " selected" : ""}>Sakura</option>
           <option value="custom"${themeSettings.theme === "custom" ? " selected" : ""}>Custom</option>
         </select>
       </label>
@@ -3138,6 +3142,14 @@ function openUserProfileModal() {
     const preferenceTitle = document.createElement("h3");
     preferenceTitle.textContent = "Interface & Notifications";
     preferenceSection.append(preferenceTitle);
+    const creditsSection = document.createElement("section");
+    creditsSection.className = "settings-credits";
+    const creditsTitle = document.createElement("h3");
+    creditsTitle.textContent = "Credits";
+    const creditsText = document.createElement("p");
+    creditsText.textContent = "Orbit Messenger is created and maintained by Synapsicle Studios.";
+    creditsSection.append(creditsTitle, creditsText);
+    form.append(creditsSection);
     const addSelect = (id, labelText, options, currentValue) => {
       const label = document.createElement("label");
       label.textContent = labelText;

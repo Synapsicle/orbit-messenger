@@ -21,7 +21,7 @@ service cloud.firestore {
     //   - about: string (required, 0..190 chars)
     //   - bannerColor: string (required, ^#[0-9a-fA-F]{6}$)
     //   - accentColor: string (required, ^#[0-9a-fA-F]{6}$)
-    //   - theme: string (optional, dark | light | midnight | custom)
+    //   - theme: string (optional, dark | light | midnight | sunset | forest | ocean | sakura | custom)
     //   - customTheme: map (optional, custom palette colors)
     //   - lastSeen: timestamp (required, == request.time on write)
     //   - createdAt: timestamp (required, immutable, == request.time on create)
@@ -380,7 +380,7 @@ service cloud.firestore {
              data.about is string && data.about.size() <= 190 &&
              isValidHexColor(data.bannerColor) &&
              isValidHexColor(data.accentColor) &&
-             (!('theme' in data) || data.theme in ['dark', 'light', 'midnight', 'custom']) &&
+             (!('theme' in data) || data.theme in ['dark', 'light', 'midnight', 'sunset', 'forest', 'ocean', 'sakura', 'custom']) &&
              (!('customTheme' in data) || isValidCustomTheme(data.customTheme)) &&
              (!('statusEmoji' in data) ||
               (data.statusEmoji is string && data.statusEmoji.size() <= 16)) &&

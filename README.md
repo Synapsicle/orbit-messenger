@@ -124,3 +124,7 @@ Orbit uses server `L5cWgow0lmowGcZwUsNC` (owner `SAJivfDuvTcdKjIRNBub4zD3GMF3`) 
 After deploying `firestore.rules` and Hosting:
 - Sign in as `SAJivfDuvTcdKjIRNBub4zD3GMF3`, open `#announcements` → **Edit Channel**, and enable **Read-only (only staff can post)**.
 - Leave `#general` unlocked for everyone to chat.
+
+## Credits
+
+Orbit Messenger is created and maintained by **Synapsicle Studios**.
