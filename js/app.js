@@ -43,6 +43,7 @@ import {
   SERVER_COLOR_PRESETS
 } from "./servers.js";
 import { SERVER_ROLE_PERMISSIONS } from "./server-roles.mjs";
+import { SLASH_COMMANDS, parseSlashCommand } from "./slash-commands.mjs";
 import {
   MUTE_DURATIONS,
   SLOWMODE_OPTIONS,
@@ -1772,7 +1773,7 @@ function renderMessages() {
         img.src = msg.imageURL;
         img.alt = "Attached image";
         img.loading = "lazy";
-        img.addEventListener("click", () => window.open(msg.imageURL, "_blank", "noopener,noreferrer"));
+        img.addEventListener("click", () => openImageLightbox(msg.imageURL));
         img.addEventListener("error", () => {
           img.remove();
           const unavailable = document.createElement("span");
@@ -4542,6 +4543,79 @@ $("message-input").addEventListener("input", () => {
   }, 4500);
 });
 
+function openImageLightbox(url) {
+  if (!url || !/^https?:\/\//i.test(url)) return;
+  const overlay = document.createElement("div");
+  overlay.className = "image-lightbox";
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-modal", "true");
+  overlay.setAttribute("aria-label", "Image preview");
+
+  const img = document.createElement("img");
+  img.src = url;
+  img.alt = "Full size image preview";
+  img.className = "image-lightbox-img";
+
+  const bar = document.createElement("div");
+  bar.className = "image-lightbox-bar";
+  const openLink = document.createElement("a");
+  openLink.href = url;
+  openLink.target = "_blank";
+  openLink.rel = "noopener noreferrer";
+  openLink.className = "image-lightbox-link";
+  openLink.textContent = "Open original";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn btn-secondary";
+  closeBtn.textContent = "Close";
+
+  const cleanup = () => {
+    window.removeEventListener("keydown", onKeyDown);
+    overlay.remove();
+  };
+  const onKeyDown = event => {
+    if (event.key === "Escape") cleanup();
+  };
+  overlay.addEventListener("click", event => {
+    if (event.target === overlay) cleanup();
+  });
+  closeBtn.addEventListener("click", cleanup);
+  window.addEventListener("keydown", onKeyDown);
+
+  bar.append(openLink, closeBtn);
+  overlay.append(img, bar);
+  document.body.append(overlay);
+}
+
+function openSlashCommandsModal() {
+  openModal("Slash Commands", "Type any of these right in the message box.", (modal, close) => {
+    const list = document.createElement("div");
+    list.className = "mod-list";
+    SLASH_COMMANDS.forEach(cmd => {
+      const row = document.createElement("div");
+      row.className = "mod-row";
+      const meta = document.createElement("div");
+      meta.className = "mod-row-meta";
+      const title = document.createElement("strong");
+      title.textContent = cmd.usage;
+      const desc = document.createElement("small");
+      desc.textContent = cmd.description;
+      meta.append(title, desc);
+      row.append(meta);
+      list.append(row);
+    });
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "btn btn-primary";
+    ok.textContent = "Got it";
+    ok.onclick = close;
+    actions.append(ok);
+    modal.append(list, actions);
+  });
+}
+
 $("message-form").addEventListener("submit", async e => {
   e.preventDefault();
   const target = activeTarget();
@@ -4552,15 +4626,50 @@ $("message-form").addEventListener("submit", async e => {
   }
   const input = $("message-input");
   const text = input.value;
+  let outgoingText = text;
   const imageURL = pendingImageURL;
   const submittedReply = replyToMessage;
   if (!text.trim() && !pendingImageURL) return;
+
+  if (!pendingImageURL) {
+    const parsed = parseSlashCommand(text);
+    if (parsed) {
+      if (parsed.type === "error") {
+        toast(parsed.message);
+        return;
+      }
+      if (parsed.type === "help") {
+        input.value = "";
+        input.style.height = "auto";
+        openSlashCommandsModal();
+        return;
+      }
+      if (parsed.type === "nick") {
+        if (viewMode !== "server" || !activeServer) {
+          toast("Use /nick inside a server.");
+          return;
+        }
+        try {
+          await setServerNickname(activeServer.id, currentUser.uid, parsed.nickname);
+          input.value = "";
+          input.style.height = "auto";
+          toast(`Nickname updated to ${parsed.nickname}.`, "success");
+        } catch (err) {
+          showError(err, "Could not update nickname");
+        }
+        return;
+      }
+      if (parsed.type === "message") {
+        outgoingText = parsed.text;
+      }
+    }
+  }
 
   sendingMessage = true;
   $("send-button").disabled = true;
   try {
     await sendMessage(target, { ...profile, uid: currentUser.uid }, {
-      text,
+      text: outgoingText,
       replyTo: submittedReply,
       imageURL,
       slowmodeSeconds: target.kind === "channel" ? activeChannel?.slowmodeSeconds || 0 : 0

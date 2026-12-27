@@ -2754,3 +2754,42 @@ body {
   font-size: 13px;
   margin: 6px 0;
 }
+
+/* Image lightbox */
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.86);
+  backdrop-filter: blur(4px);
+}
+
+.image-lightbox-img {
+  max-width: min(92vw, 1280px);
+  max-height: 82vh;
+  border-radius: 8px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  object-fit: contain;
+}
+
+.image-lightbox-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.image-lightbox-link {
+  color: #dee0fc;
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.image-lightbox-link:hover {
+  text-decoration: underline;
+}

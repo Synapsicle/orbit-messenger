@@ -1,0 +1,12 @@
+{
+  "name": "orbit-messenger",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test js/*.test.mjs",
+    "check": "node -e \"import('node:fs').then(fs=>{['firebase.json','firestore.indexes.json','package.json'].forEach(f=>JSON.parse(fs.readFileSync(f,'utf8')));console.log('JSON OK')})\"",
+    "emulators": "npx -y firebase-tools@latest emulators:start",
+    "deploy": "npx -y firebase-tools@latest deploy --only firestore:rules,firestore:indexes,hosting"
+  }
+}
