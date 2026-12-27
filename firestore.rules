@@ -248,9 +248,9 @@ service cloud.firestore {
               hasServerPermission(serverId, 'manageMessages'));
     }
 
-    function isServerAdminOrOwnerData(srv) {
+    function isServerAdminOrOwnerData(serverId, srv) {
       return srv.ownerId == request.auth.uid ||
-             (request.auth.uid in srv.memberIds &&
+             ((isDefaultServer(serverId) || request.auth.uid in srv.memberIds) &&
               srv.roles is map &&
               srv.roles.get(request.auth.uid, '') in ['owner', 'admin']);
     }
@@ -259,7 +259,7 @@ service cloud.firestore {
       let roleId = srv.roles.get(request.auth.uid, 'member');
       let roleRef = serverRolePath(serverId, roleId);
       return srv.ownerId == request.auth.uid ||
-             (request.auth.uid in srv.memberIds &&
+             ((isDefaultServer(serverId) || request.auth.uid in srv.memberIds) &&
               (roleId == 'admin' ||
                (roleId != 'owner' &&
                 roleId != 'member' &&
@@ -277,11 +277,11 @@ service cloud.firestore {
     function isServerAdminOrOwner(serverId) {
       return isAuthenticated() &&
              exists(serverPath(serverId)) &&
-             isServerAdminOrOwnerData(get(serverPath(serverId)).data);
+             isServerAdminOrOwnerData(serverId, get(serverPath(serverId)).data);
     }
 
-    function isDocServerAdminOrOwner() {
-      return isAuthenticated() && isServerAdminOrOwnerData(resource.data);
+    function isDocServerAdminOrOwner(serverId) {
+      return isAuthenticated() && isServerAdminOrOwnerData(serverId, resource.data);
     }
 
     function isServerOwnerAfter(serverId) {
@@ -912,15 +912,22 @@ service cloud.firestore {
                            (existsAfter(invitePath(request.resource.data.inviteCode)) &&
                             getAfter(invitePath(request.resource.data.inviteCode)).data.serverId == serverId))) ||
 
-                         // (a2) Owner updating member roles (cannot downgrade self or touch non-members).
+                         // (a2) Owner updating member roles (cannot downgrade self or touch non-members on regular servers).
                          (resource.data.ownerId == request.auth.uid &&
                           request.resource.data.diff(resource.data).affectedKeys()
                             .hasOnly(['roles', 'updatedAt']) &&
-                          request.resource.data.roles.diff(resource.data.roles).addedKeys().size() == 0 &&
-                          request.resource.data.roles.diff(resource.data.roles).removedKeys().size() == 0 &&
-                          request.resource.data.roles.diff(resource.data.roles).changedKeys().size() == 1 &&
-                          request.resource.data.roles.diff(resource.data.roles).changedKeys()
-                            .hasOnly(resource.data.memberIds)) ||
+                          (
+                            (!isDefaultServer(serverId) &&
+                             request.resource.data.roles.diff(resource.data.roles).addedKeys().size() == 0 &&
+                             request.resource.data.roles.diff(resource.data.roles).removedKeys().size() == 0 &&
+                             request.resource.data.roles.diff(resource.data.roles).changedKeys().size() == 1 &&
+                             request.resource.data.roles.diff(resource.data.roles).changedKeys()
+                               .hasOnly(resource.data.memberIds)) ||
+                            (isDefaultServer(serverId) &&
+                             request.resource.data.roles.diff(resource.data.roles).affectedKeys().size() == 1 &&
+                             !(resource.data.ownerId in
+                               request.resource.data.roles.diff(resource.data.roles).affectedKeys()))
+                          )) ||
 
                          // (a3) A member with manageMembers can remove one non-owner member (non-default servers only).
                          (!isDefaultServer(serverId) &&
