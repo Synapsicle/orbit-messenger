@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+const rules = await readFile(new URL("../firestore.rules", import.meta.url), "utf8");
+const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
+const compactRules = rules.replace(/\s+/g, " ");
+
+function getRuleFunction(name) {
+  const start = rules.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `Missing Firestore rule function: ${name}`);
+  const bodyStart = rules.indexOf("{", start);
+  let depth = 0;
+
+  for (let index = bodyStart; index < rules.length; index += 1) {
+    if (rules[index] === "{") depth += 1;
+    if (rules[index] === "}") {
+      depth -= 1;
+      if (depth === 0) return rules.slice(start, index + 1);
+    }
+  }
+
+  assert.fail(`Unclosed Firestore rule function: ${name}`);
+}
+
+test("reaction rules permit only one picker emoji and the caller's own toggle", () => {
+  const emojiList = app.match(/const QUICK_EMOJIS = \[([\s\S]*?)\];/);
+  assert.ok(emojiList, "The app reaction picker should expose its allowed emojis");
+  const emojis = [...emojiList[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  const reactionRule = getRuleFunction("isValidReactionUpdate");
+
+  assert.ok(emojis.length > 0);
+  for (const emoji of emojis) {
+    assert.ok(
+      reactionRule.includes(`isValidReactionChangeForEmoji('${emoji}')`),
+      `Firestore rules should allow the picker emoji ${emoji}`
+    );
+  }
+
+  assert.match(getRuleFunction("isValidReactionList"), /toSet\(\)\.size\(\)\s*==\s*users\.size\(\)/);
+  const toggleRule = getRuleFunction("isOnlyCurrentUserReactionToggle");
+  assert.match(toggleRule, /addedUsers\.hasOnly\(\[request\.auth\.uid\]\)/);
+  assert.match(toggleRule, /removedUsers\.hasOnly\(\[request\.auth\.uid\]\)/);
+});
+
+test("server pin updates require manageMessages while participant DM pins remain available", () => {
+  assert.match(
+    compactRules,
+    /allow update: if isServerMember\(serverId\) && \(isValidMessageUpdate\(\) \|\| \(hasServerPermission\(serverId, 'manageMessages'\) && isValidMessagePinUpdate\(\)\)\);/
+  );
+  assert.match(
+    compactRules,
+    /allow update: if isConversationParticipant\(conversationId\) && \(isValidMessageUpdate\(\) \|\| isValidMessagePinUpdate\(\)\);/
+  );
+  assert.doesNotMatch(getRuleFunction("isValidMessageUpdate"), /pinned/);
+});
+
+test("kicking a member can remove only that member's nickname", () => {
+  assert.match(
+    compactRules,
+    /request\.resource\.data\.nicknames\.diff\(resource\.data\.nicknames\)\.removedKeys\(\)\s*\.hasOnly\(resource\.data\.roles\.diff\(request\.resource\.data\.roles\)\.removedKeys\(\)\)/
+  );
+});
+
+test("pin and unpin controls are hidden from channel members without permission", () => {
+  assert.match(
+    app,
+    /if \(viewMode !== "server" \|\| hasServerPermission\("manageMessages", activeServer\)\) \{\s*messageActions\.push\(/
+  );
+  assert.match(
+    app,
+    /if \(viewMode !== "server" \|\| hasServerPermission\("manageMessages", activeServer\)\) \{\s*head\.append\(who, unpin\)/
+  );
+});

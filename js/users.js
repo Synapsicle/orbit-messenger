@@ -12,6 +12,7 @@ import {
   serverTimestamp,
   updateDoc
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+import { DEFAULT_CUSTOM_THEME, THEME_PRESETS, normalizeThemeSettings } from "./themes.mjs";
 
 const AVATAR_PALETTE = [
   "#5865f2",
@@ -118,6 +119,7 @@ export async function ensureUserProfile(user) {
           photoURL: user.photoURL || "",
           status: "online",
           statusText: "",
+          statusEmoji: "",
           about: "",
           bannerColor: accentColor,
           accentColor,
@@ -137,7 +139,19 @@ export async function ensureUserProfile(user) {
 
 export async function updateProfile(
   uid,
-  { username, displayName, photoURL, status, statusText, about, bannerColor }
+  {
+    username,
+    displayName,
+    photoURL,
+    status,
+    statusText,
+    statusEmoji,
+    about,
+    bannerColor,
+    accentColor,
+    theme,
+    customTheme
+  }
 ) {
   const nextUsername = cleanUsername(username || "");
   if (nextUsername.length < 3) {
@@ -149,6 +163,9 @@ export async function updateProfile(
   }
   const safeStatus = VALID_STATUSES.includes(status) ? status : "online";
   const safeBanner = /^#[0-9a-f]{6}$/i.test(bannerColor || "") ? bannerColor : "#5865f2";
+  const safeAccent = /^#[0-9a-f]{6}$/i.test(accentColor || "") ? accentColor : "#5865f2";
+  if (!THEME_PRESETS.includes(theme)) throw new Error("Select a valid theme.");
+  const normalizedTheme = normalizeThemeSettings(theme, customTheme || DEFAULT_CUSTOM_THEME);
 
   const userRef = doc(db, "users", uid);
   await runTransaction(db, async tx => {
@@ -170,8 +187,12 @@ export async function updateProfile(
       photoURL: photoURL?.trim() || "",
       status: safeStatus,
       statusText: String(statusText || "").trim().slice(0, 80),
+      statusEmoji: String(statusEmoji || "").trim().slice(0, 16),
       about: String(about || "").trim().slice(0, 190),
       bannerColor: safeBanner,
+      accentColor: safeAccent,
+      theme: normalizedTheme.theme,
+      customTheme: normalizedTheme.customTheme,
       lastSeen: serverTimestamp(),
       updatedAt: serverTimestamp()
     });

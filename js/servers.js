@@ -1,5 +1,6 @@
 import { db } from "./firebase.js";
 import {
+  FieldPath,
   collection,
   doc,
   getDoc,
@@ -14,10 +15,12 @@ import {
   serverTimestamp,
   deleteField,
   arrayUnion,
-  arrayRemove
+  arrayRemove,
+  getDocs
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+import { normalizeServerRoleInput } from "./server-roles.mjs";
 
-const SERVER_COLORS = [
+export const SERVER_COLOR_PRESETS = [
   "#5865f2",
   "#eb459e",
   "#3ba55d",
@@ -25,11 +28,19 @@ const SERVER_COLORS = [
   "#ed4245",
   "#00a8fc",
   "#9b59b6",
-  "#1abc9c"
+  "#1abc9c",
+  "#f38ba8",
+  "#89b4fa",
+  "#a6e3a1",
+  "#cba6f7",
+  "#fab387",
+  "#94e2d5",
+  "#f9e2af",
+  "#f5c2e7"
 ];
 
 export function randomServerColor() {
-  return SERVER_COLORS[Math.floor(Math.random() * SERVER_COLORS.length)];
+  return SERVER_COLOR_PRESETS[Math.floor(Math.random() * SERVER_COLOR_PRESETS.length)];
 }
 
 export function slugifyChannelName(name) {
@@ -86,6 +97,18 @@ export function subscribeChannels(serverId, callback, onError) {
   );
 }
 
+export function subscribeServerRoles(serverId, callback, onError) {
+  return onSnapshot(
+    collection(db, "servers", serverId, "roles"),
+    snap => callback(
+      snap.docs
+        .map(roleDoc => ({ id: roleDoc.id, ...roleDoc.data() }))
+        .sort((a, b) => (a.position || 0) - (b.position || 0) || a.name.localeCompare(b.name))
+    ),
+    onError
+  );
+}
+
 export async function createServer(ownerProfile, { name, description = "", iconURL = "", iconColor = "" }) {
   const cleanName = String(name || "").trim().slice(0, 60);
   if (cleanName.length < 2) throw new Error("Server name must be at least 2 characters.");
@@ -110,11 +133,13 @@ export async function createServer(ownerProfile, { name, description = "", iconU
   batch.set(serverRef, {
     name: cleanName,
     description: String(description || "").trim().slice(0, 200),
+    welcomeMessage: "",
     iconURL: cleanIcon,
     iconColor: color,
     ownerId: ownerProfile.uid,
     memberIds: [ownerProfile.uid],
     roles: { [ownerProfile.uid]: "owner" },
+    nicknames: {},
     inviteCode,
     defaultChannelId: generalRef.id,
     createdAt: serverTimestamp(),
@@ -255,7 +280,7 @@ export async function deleteChannel(serverId, channelId) {
   await deleteDoc(doc(db, "servers", serverId, "channels", channelId));
 }
 
-export async function updateServer(serverId, { name, description, iconURL, iconColor }) {
+export async function updateServer(serverId, { name, description, iconURL, iconColor, welcomeMessage }) {
   const patch = { updatedAt: serverTimestamp() };
   if (typeof name === "string") {
     const clean = name.trim().slice(0, 60);
@@ -272,6 +297,9 @@ export async function updateServer(serverId, { name, description, iconURL, iconC
   }
   if (typeof iconColor === "string" && /^#[0-9a-f]{6}$/i.test(iconColor)) {
     patch.iconColor = iconColor;
+  }
+  if (typeof welcomeMessage === "string") {
+    patch.welcomeMessage = welcomeMessage.trim().slice(0, 500);
   }
   await updateDoc(doc(db, "servers", serverId), patch);
 }
@@ -312,11 +340,15 @@ export async function joinServerByCode(rawCode, uid) {
   const serverRef = doc(db, "servers", invite.serverId);
 
   // Add user to memberIds + roles atomically (rule verifies matching invite code exists).
-  await updateDoc(serverRef, {
-    memberIds: arrayUnion(uid),
-    [`roles.${uid}`]: "member",
-    updatedAt: serverTimestamp()
-  });
+  await updateDoc(
+    serverRef,
+    "memberIds",
+    arrayUnion(uid),
+    new FieldPath("roles", uid),
+    "member",
+    "updatedAt",
+    serverTimestamp()
+  );
 
   return invite.serverId;
 }
@@ -325,28 +357,88 @@ export async function leaveServer(server, uid) {
   if (server.ownerId === uid) {
     throw new Error("Transfer ownership or delete the server before leaving.");
   }
-  await updateDoc(doc(db, "servers", server.id), {
-    memberIds: arrayRemove(uid),
-    [`roles.${uid}`]: deleteField(),
+  await updateDoc(
+    doc(db, "servers", server.id),
+    "memberIds",
+    arrayRemove(uid),
+    new FieldPath("roles", uid),
+    deleteField(),
+    new FieldPath("nicknames", uid),
+    deleteField(),
+    "updatedAt",
+    serverTimestamp()
+  );
+}
+
+export async function updateMemberRole(serverId, targetUid, role) {
+  if (typeof role !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(role) || role === "owner") {
+    throw new Error("Invalid role.");
+  }
+  await updateDoc(
+    doc(db, "servers", serverId),
+    new FieldPath("roles", targetUid),
+    role,
+    "updatedAt",
+    serverTimestamp()
+  );
+}
+
+export async function listServerRoles(serverId) {
+  const snapshot = await getDocs(collection(db, "servers", serverId, "roles"));
+  return snapshot.docs
+    .map(roleDoc => ({ id: roleDoc.id, ...roleDoc.data() }))
+    .sort((a, b) => (a.position || 0) - (b.position || 0) || a.name.localeCompare(b.name));
+}
+
+export async function createServerRole(serverId, uid, input, position = 0) {
+  const role = normalizeServerRoleInput(input);
+  const ref = doc(collection(db, "servers", serverId, "roles"));
+  await setDoc(ref, {
+    ...role,
+    position,
+    createdBy: uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  return ref.id;
+}
+
+export async function updateServerRole(serverId, roleId, input) {
+  const role = normalizeServerRoleInput(input);
+  await updateDoc(doc(db, "servers", serverId, "roles", roleId), {
+    ...role,
     updatedAt: serverTimestamp()
   });
 }
 
-export async function updateMemberRole(serverId, targetUid, role) {
-  if (!["admin", "member"].includes(role)) throw new Error("Invalid role.");
-  await updateDoc(doc(db, "servers", serverId), {
-    [`roles.${targetUid}`]: role,
-    updatedAt: serverTimestamp()
-  });
+export async function deleteServerRole(serverId, roleId) {
+  await deleteDoc(doc(db, "servers", serverId, "roles", roleId));
+}
+
+export async function setServerNickname(serverId, uid, nickname) {
+  const cleanNickname = String(nickname || "").trim().slice(0, 32);
+  await updateDoc(
+    doc(db, "servers", serverId),
+    new FieldPath("nicknames", uid),
+    cleanNickname,
+    "updatedAt",
+    serverTimestamp()
+  );
 }
 
 export async function kickMember(server, targetUid) {
   if (targetUid === server.ownerId) throw new Error("You cannot kick the server owner.");
-  await updateDoc(doc(db, "servers", server.id), {
-    memberIds: arrayRemove(targetUid),
-    [`roles.${targetUid}`]: deleteField(),
-    updatedAt: serverTimestamp()
-  });
+  await updateDoc(
+    doc(db, "servers", server.id),
+    "memberIds",
+    arrayRemove(targetUid),
+    new FieldPath("roles", targetUid),
+    deleteField(),
+    new FieldPath("nicknames", targetUid),
+    deleteField(),
+    "updatedAt",
+    serverTimestamp()
+  );
 }
 
 export async function deleteServer(server) {
