@@ -117,29 +117,10 @@ Run the focused call-signaling and theme tests with Node.js:
 node --test js/call-candidates.test.mjs js/themes.test.mjs js/server-roles.test.mjs js/ambient-audio.test.mjs js/preferences.test.mjs js/private-data.test.mjs js/friend-requests.test.mjs js/message-links.test.mjs js/messages-query.test.mjs
 ```
 
-## Default Server (`orbit-hq`) Seed Setup
+## Default Server (`L5cWgow0lmowGcZwUsNC`) Setup
 
-Orbit supports an implicit default server (`servers/orbit-hq`) that every signed-in user belongs to and cannot leave or delete.
+Orbit uses server `L5cWgow0lmowGcZwUsNC` (owner `SAJivfDuvTcdKjIRNBub4zD3GMF3`) as the implicit default server that every signed-in user belongs to and cannot leave or delete.
 
-Create these documents once in **Firebase Console → Firestore Database**:
-
-1. **`servers/orbit-hq`**:
-   - `name`: `"Orbit HQ"`
-   - `description`: `"Official community server for all Orbit users."`
-   - `welcomeMessage`: `"Welcome to Orbit HQ! Check #announcements for updates and chat in #general."`
-   - `iconURL`: `""`
-   - `iconColor`: `"#5865f2"`
-   - `ownerId`: `"SAJivfDuvTcdKjIRNBub4zD3GMF3"`
-   - `memberIds`: `["SAJivfDuvTcdKjIRNBub4zD3GMF3"]`
-   - `roles`: `{ "SAJivfDuvTcdKjIRNBub4zD3GMF3": "owner" }`
-   - `nicknames`: `{}`
-   - `inviteCode`: `"ORBITHQ1"`
-   - `defaultChannelId`: `"general"`
-   - `isDefault`: `true`
-   - `createdAt` / `updatedAt`: current timestamp
-
-2. **`servers/orbit-hq/channels/announcements`**:
-   - `name`: `"announcements"`, `type`: `"text"`, `category`: `"INFO"`, `topic`: `"Official updates & release notes"`, `position`: `0`, `readOnly`: `true`, `lastMessage`: `""`, `lastSenderId`: `""`, `activeVoiceUsers`: `{}`, `createdBy`: `"SAJivfDuvTcdKjIRNBub4zD3GMF3"`, `createdAt` / `updatedAt`: current timestamp
-
-3. **`servers/orbit-hq/channels/general`**:
-   - `name`: `"general"`, `type`: `"text"`, `category`: `"CHAT"`, `topic`: `"General discussion for everyone"`, `position`: `1`, `readOnly`: `false`, `lastMessage`: `""`, `lastSenderId`: `""`, `activeVoiceUsers`: `{}`, `createdBy`: `"SAJivfDuvTcdKjIRNBub4zD3GMF3"`, `createdAt` / `updatedAt`: current timestamp
+After deploying `firestore.rules` and Hosting:
+- Sign in as `SAJivfDuvTcdKjIRNBub4zD3GMF3`, open `#announcements` → **Edit Channel**, and enable **Read-only (only staff can post)**.
+- Leave `#general` unlocked for everyone to chat.

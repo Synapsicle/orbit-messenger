@@ -72,7 +72,7 @@ export function serverMonogram(name = "S") {
   return (words[0] || "S").slice(0, 2).toUpperCase();
 }
 
-export const DEFAULT_SERVER_ID = "orbit-hq";
+export const DEFAULT_SERVER_ID = "L5cWgow0lmowGcZwUsNC";
 export const DEFAULT_SERVER_OWNER_ID = "SAJivfDuvTcdKjIRNBub4zD3GMF3";
 
 export function isDefaultServer(serverOrId) {
@@ -256,7 +256,7 @@ export async function createServer(ownerProfile, { name, description = "", iconU
 export async function createChannel(
   serverId,
   uid,
-  { name, type = "text", topic = "", category = "", position = 10 }
+  { name, type = "text", topic = "", category = "", position = 10, readOnly = false }
 ) {
   const safeType = type === "voice" ? "voice" : "text";
   const channelName =
@@ -277,6 +277,7 @@ export async function createChannel(
     category: category.trim() || (safeType === "voice" ? "Voice Channels" : "Text Channels"),
     topic: String(topic || "").trim().slice(0, 160),
     position: Number.isFinite(position) ? position : 10,
+    readOnly: safeType === "text" && Boolean(readOnly),
     lastMessage: "",
     lastSenderId: "",
     activeVoiceUsers: {},
@@ -287,7 +288,7 @@ export async function createChannel(
   return ref.id;
 }
 
-export async function updateChannel(serverId, channelId, { name, topic, type }) {
+export async function updateChannel(serverId, channelId, { name, topic, type, readOnly }) {
   const patch = { updatedAt: serverTimestamp() };
   if (typeof name === "string") {
     const clean = type === "voice" ? name.trim().slice(0, 40) : slugifyChannelName(name);
@@ -295,6 +296,7 @@ export async function updateChannel(serverId, channelId, { name, topic, type }) 
     patch.name = clean;
   }
   if (typeof topic === "string") patch.topic = topic.trim().slice(0, 160);
+  if (typeof readOnly === "boolean" && type !== "voice") patch.readOnly = readOnly;
   await updateDoc(doc(db, "servers", serverId, "channels", channelId), patch);
 }
 
