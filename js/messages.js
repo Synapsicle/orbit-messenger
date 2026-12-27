@@ -295,6 +295,12 @@ export async function sendMessage(rawTarget, user, payload) {
       lastMessageAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+    if ((Number(payload?.slowmodeSeconds) || 0) > 0) {
+      batch.set(
+        doc(db, "servers", target.serverId, "channels", target.id, "cooldowns", user.uid),
+        { lastMessageAt: serverTimestamp() }
+      );
+    }
     try {
       await batch.commit();
     } catch (error) {

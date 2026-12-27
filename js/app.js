@@ -43,6 +43,21 @@ import {
   SERVER_COLOR_PRESETS
 } from "./servers.js";
 import { SERVER_ROLE_PERMISSIONS } from "./server-roles.mjs";
+import {
+  MUTE_DURATIONS,
+  SLOWMODE_OPTIONS,
+  isMuteActive,
+  formatMuteExpiry,
+  subscribeMyMute,
+  getMemberMute,
+  muteMember,
+  unmuteMember,
+  logAuditEvent,
+  subscribeAuditLog,
+  submitMessageReport,
+  subscribeReports,
+  updateReportStatus
+} from "./moderation.js";
 import { createAmbientAudio, normalizeAmbientVolume } from "./ambient-audio.mjs";
 import {
   subscribeConversations,
@@ -177,6 +192,8 @@ let defaultServer = null;
 let userServers = [];
 let defaultServerUnsub = null;
 let serversUnsub = null;
+let myMute = null;
+let myMuteUnsub = null;
 let channelsUnsub = null;
 let serverRolesUnsub = null;
 let conversationUnsub = null;
@@ -219,6 +236,7 @@ function hasServerPermission(permission, server = activeServer) {
 
 function canPostInActiveChannel() {
   if (viewMode !== "server" || !activeServer || !activeChannel) return true;
+  if (isMuteActive(myMute)) return false;
   if (activeChannel.readOnly !== true) return true;
   return hasServerPermission("manageMessages", activeServer);
 }
@@ -227,13 +245,21 @@ function syncComposerState() {
   const input = $("message-input");
   const sendBtn = $("send-button");
   if (!input || !sendBtn) return;
+  const muted = viewMode === "server" && isMuteActive(myMute);
   const locked = !canPostInActiveChannel();
   input.disabled = locked;
   sendBtn.disabled = locked || sendingMessage;
   if (viewMode === "server" && activeChannel) {
-    input.placeholder = locked
-      ? `Only staff can post in #${activeChannel.name}.`
-      : `Message #${activeChannel.name}`;
+    if (muted) {
+      const reasonPart = myMute.reason ? ` — ${myMute.reason}` : "";
+      input.placeholder = `You are muted ${formatMuteExpiry(myMute)}${reasonPart}`;
+    } else if (locked) {
+      input.placeholder = `Only staff can post in #${activeChannel.name}.`;
+    } else if ((activeChannel.slowmodeSeconds || 0) > 0 && !hasServerPermission("manageMessages", activeServer)) {
+      input.placeholder = `Message #${activeChannel.name} (${activeChannel.slowmodeSeconds}s slowmode)`;
+    } else {
+      input.placeholder = `Message #${activeChannel.name}`;
+    }
   }
 }
 
@@ -762,7 +788,11 @@ function renderChannels() {
   $("add-voice-channel-btn").classList.toggle("hidden", !canManageChannels);
   $("menu-create-channel-btn").classList.toggle("hidden", !canManageChannels);
   $("menu-server-settings-btn").classList.toggle("hidden", !canManageServer);
+  const canViewReports = hasServerPermission("manageMessages", activeServer) || hasServerPermission("manageMembers", activeServer);
+  const canViewModLog = canViewReports || hasServerPermission("manageServer", activeServer);
   $("menu-manage-roles-btn").classList.toggle("hidden", activeServer?.ownerId !== currentUser?.uid);
+  $("menu-reports-btn").classList.toggle("hidden", !canViewReports);
+  $("menu-mod-log-btn").classList.toggle("hidden", !canViewModLog);
   const isDefault = isDefaultServer(activeServer);
   $("menu-invite-btn").classList.toggle("hidden", isDefault || !activeServer?.memberIds?.includes(currentUser?.uid));
   $("menu-leave-server-btn").classList.toggle("hidden", isDefault || activeServer?.ownerId === currentUser?.uid);
@@ -1823,6 +1853,12 @@ function renderMessages() {
       )
     ];
 
+    if (viewMode === "server" && msg.senderId !== currentUser.uid) {
+      messageActions.push(
+        mkBtn("⚑", "Report Message", () => openReportMessageModal(msg))
+      );
+    }
+
     if (viewMode !== "server" || hasServerPermission("manageMessages", activeServer)) {
       messageActions.push(
         mkBtn(msg.pinned ? "📍" : "📌", msg.pinned ? "Unpin Message" : "Pin Message", async () => {
@@ -2213,6 +2249,20 @@ function openServer(server) {
   $("active-server-name").textContent = server.name;
   $("active-server-count").textContent = serverMemberCountLabel(server);
 
+  if (myMuteUnsub) myMuteUnsub();
+  myMute = null;
+  if (currentUser?.uid) {
+    myMuteUnsub = subscribeMyMute(
+      server.id,
+      currentUser.uid,
+      mute => {
+        myMute = mute;
+        if (activeServer?.id === server.id) syncComposerState();
+      },
+      () => {}
+    );
+  }
+
   if (serverRolesUnsub) serverRolesUnsub();
   serverRolesUnsub = subscribeServerRoles(
     server.id,
@@ -2575,11 +2625,19 @@ function openCreateChannelModal(defaultType = "text") {
         <input id="ch-readonly" type="checkbox">
         <span>Read-only (only staff can post)</span>
       </label>
+      <label id="ch-slowmode-wrap"${defaultType === "voice" ? ' class="hidden"' : ""}>Slowmode
+        <select id="ch-slowmode" class="field">
+          ${SLOWMODE_OPTIONS.map(o => `<option value="${o.value}">${o.label}</option>`).join("")}
+        </select>
+      </label>
     `;
     const typeSelect = form.querySelector("#ch-type");
     const readonlyWrap = form.querySelector("#ch-readonly-wrap");
+    const slowmodeWrap = form.querySelector("#ch-slowmode-wrap");
     typeSelect.addEventListener("change", () => {
-      readonlyWrap.classList.toggle("hidden", typeSelect.value === "voice");
+      const isVoice = typeSelect.value === "voice";
+      readonlyWrap.classList.toggle("hidden", isVoice);
+      slowmodeWrap.classList.toggle("hidden", isVoice);
     });
     const actions = document.createElement("div");
     actions.className = "modal-actions";
@@ -2607,6 +2665,7 @@ function openCreateChannelModal(defaultType = "text") {
           type,
           topic,
           readOnly: type === "text" && modal.querySelector("#ch-readonly").checked,
+          slowmodeSeconds: type === "text" ? Number(modal.querySelector("#ch-slowmode").value) || 0 : 0,
           position: channels.length
         });
         close();
@@ -2627,6 +2686,7 @@ function openEditChannelModal(channel) {
       <label>Channel Name<input id="edit-ch-name" class="field" required maxlength="40" value="${channel.name.replace(/"/g, "&quot;")}"></label>
       <label>Topic<input id="edit-ch-topic" class="field" maxlength="160" value="${(channel.topic || "").replace(/"/g, "&quot;")}"></label>
       ${channel.type === "voice" ? "" : `<label class="toggle-row"><input id="edit-ch-readonly" type="checkbox"${channel.readOnly ? " checked" : ""}><span>Read-only (only staff can post)</span></label>`}
+      ${channel.type === "voice" ? "" : `<label>Slowmode<select id="edit-ch-slowmode" class="field">${SLOWMODE_OPTIONS.map(o => `<option value="${o.value}"${(channel.slowmodeSeconds || 0) === o.value ? " selected" : ""}>${o.label}</option>`).join("")}</select></label>`}
     `;
     const actions = document.createElement("div");
     actions.className = "modal-actions";
@@ -2682,14 +2742,21 @@ function openEditChannelModal(channel) {
     form.addEventListener("submit", async e => {
       e.preventDefault();
       try {
+        const nextReadOnly = channel.type === "voice" ? undefined : modal.querySelector("#edit-ch-readonly").checked;
+        const nextSlowmode = channel.type === "voice" ? undefined : Number(modal.querySelector("#edit-ch-slowmode").value) || 0;
         await updateChannel(activeServer.id, channel.id, {
           name: modal.querySelector("#edit-ch-name").value,
           topic: modal.querySelector("#edit-ch-topic").value,
           type: channel.type,
-          ...(channel.type === "voice"
-            ? {}
-            : { readOnly: modal.querySelector("#edit-ch-readonly").checked })
+          ...(channel.type === "voice" ? {} : { readOnly: nextReadOnly, slowmodeSeconds: nextSlowmode })
         });
+        if (channel.type !== "voice" && (Boolean(channel.readOnly) !== nextReadOnly || (channel.slowmodeSeconds || 0) !== nextSlowmode)) {
+          logAuditEvent(activeServer.id, currentUser.uid, {
+            action: "channel_mod_settings",
+            targetId: channel.name,
+            reason: `readOnly=${nextReadOnly}, slowmode=${nextSlowmode}s`
+          }).catch(() => {});
+        }
         close();
         toast("Channel updated.", "success");
       } catch (err) {
@@ -3466,6 +3533,11 @@ function openUserProfileCard(member) {
           try {
             await updateMemberRole(activeServer.id, member.uid, roleSelect.value);
             activeServer.roles = { ...(activeServer.roles || {}), [member.uid]: roleSelect.value };
+            logAuditEvent(activeServer.id, currentUser.uid, {
+              action: "role_change",
+              targetId: member.uid,
+              reason: `Set role to ${serverRoleName(roleSelect.value)}`
+            }).catch(() => {});
             close();
             renderMemberList();
             toast(`${member.displayName || member.username} is now ${serverRoleName(roleSelect.value)}.`);
@@ -3474,6 +3546,23 @@ function openUserProfileCard(member) {
           }
         };
         actions.append(roleBtn);
+      }
+
+      if (
+        viewMode === "server" &&
+        activeServer &&
+        member.uid !== activeServer.ownerId &&
+        member.uid !== currentUser.uid &&
+        hasServerPermission("manageMembers")
+      ) {
+        const muteBtn = document.createElement("button");
+        muteBtn.className = "btn btn-secondary";
+        muteBtn.textContent = "Mute / Unmute";
+        muteBtn.onclick = () => {
+          close();
+          openMuteMemberModal(member);
+        };
+        actions.append(muteBtn);
       }
 
       if (
@@ -3845,6 +3934,264 @@ $("menu-manage-roles-btn").addEventListener("click", () => {
   closePopovers();
   openServerRolesModal();
 });
+$("menu-reports-btn").addEventListener("click", () => {
+  closePopovers();
+  openReportsModal();
+});
+$("menu-mod-log-btn").addEventListener("click", () => {
+  closePopovers();
+  openModLogModal();
+});
+
+function openMuteMemberModal(member) {
+  if (!activeServer) return;
+  const serverId = activeServer.id;
+  const label = member.displayName || member.username || member.uid;
+  openModal(`Moderation · ${label}`, "Temporarily or indefinitely mute this member in this server.", (modal, close) => {
+    const status = document.createElement("p");
+    status.className = "muted-note";
+    status.textContent = "Checking current mute status…";
+    modal.append(status);
+
+    const form = document.createElement("form");
+    form.innerHTML = `
+      <label>Duration
+        <select id="mute-duration" class="field">
+          ${MUTE_DURATIONS.map((d, i) => `<option value="${i}">${d.label}</option>`).join("")}
+        </select>
+      </label>
+      <label>Reason (optional)
+        <input id="mute-reason" class="field" maxlength="200" placeholder="Spam, harassment, etc.">
+      </label>
+    `;
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const unmuteBtn = document.createElement("button");
+    unmuteBtn.type = "button";
+    unmuteBtn.className = "btn btn-secondary hidden";
+    unmuteBtn.style.marginRight = "auto";
+    unmuteBtn.textContent = "Unmute";
+    unmuteBtn.onclick = async () => {
+      try {
+        await unmuteMember(serverId, currentUser.uid, member.uid);
+        close();
+        toast(`${label} unmuted.`, "success");
+      } catch (err) {
+        showError(err, "Could not unmute member");
+      }
+    };
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn btn-link";
+    cancel.textContent = "Cancel";
+    cancel.onclick = close;
+    const submit = document.createElement("button");
+    submit.type = "submit";
+    submit.className = "btn btn-danger";
+    submit.textContent = "Mute Member";
+    actions.append(unmuteBtn, cancel, submit);
+    form.append(actions);
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      submit.disabled = true;
+      try {
+        const picked = MUTE_DURATIONS[Number(modal.querySelector("#mute-duration").value) || 0];
+        const reason = modal.querySelector("#mute-reason").value;
+        await muteMember(serverId, currentUser.uid, member.uid, {
+          reason,
+          durationMs: picked.ms
+        });
+        close();
+        toast(`${label} muted (${picked.label}).`);
+      } catch (err) {
+        showError(err, "Could not mute member");
+        submit.disabled = false;
+      }
+    });
+    modal.append(form);
+
+    getMemberMute(serverId, member.uid).then(existing => {
+      if (isMuteActive(existing)) {
+        status.textContent = `Currently muted ${formatMuteExpiry(existing)}${existing.reason ? ` — ${existing.reason}` : ""}.`;
+        unmuteBtn.classList.remove("hidden");
+      } else {
+        status.textContent = "Not currently muted.";
+      }
+    }).catch(() => {
+      status.textContent = "";
+    });
+  });
+}
+
+function openReportMessageModal(msg) {
+  if (!activeServer || !activeChannel) return;
+  const serverId = activeServer.id;
+  const channelId = activeChannel.id;
+  openModal("Report Message", "Flag this message for server moderators.", (modal, close) => {
+    const preview = document.createElement("blockquote");
+    preview.className = "mod-preview";
+    preview.textContent = `${msg.senderDisplayName || "User"}: ${(msg.text || "(image)").slice(0, 180)}`;
+    const form = document.createElement("form");
+    form.innerHTML = `<label>Reason<textarea id="report-reason" class="field" required maxlength="300" rows="3" placeholder="Why are you reporting this message?"></textarea></label>`;
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn btn-link";
+    cancel.textContent = "Cancel";
+    cancel.onclick = close;
+    const submit = document.createElement("button");
+    submit.type = "submit";
+    submit.className = "btn btn-danger";
+    submit.textContent = "Submit Report";
+    actions.append(cancel, submit);
+    form.append(actions);
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      submit.disabled = true;
+      try {
+        await submitMessageReport(serverId, currentUser.uid, {
+          messageId: msg.id,
+          channelId,
+          reportedUid: msg.senderId,
+          reason: modal.querySelector("#report-reason").value
+        });
+        close();
+        toast("Report submitted to moderators.", "success");
+      } catch (err) {
+        showError(err, "Could not submit report");
+        submit.disabled = false;
+      }
+    });
+    modal.append(preview, form);
+  });
+}
+
+function openReportsModal() {
+  if (!activeServer) return;
+  const serverId = activeServer.id;
+  let stop = null;
+  openModal("Message Reports", "Review flagged messages in this server.", (modal, close) => {
+    const list = document.createElement("div");
+    list.className = "mod-list";
+    list.textContent = "Loading reports…";
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn btn-primary";
+    closeBtn.textContent = "Close";
+    closeBtn.onclick = () => {
+      if (stop) stop();
+      close();
+    };
+    actions.append(closeBtn);
+    modal.append(list, actions);
+
+    stop = subscribeReports(
+      serverId,
+      items => {
+        list.replaceChildren();
+        if (!items.length) {
+          const empty = document.createElement("p");
+          empty.className = "muted-note";
+          empty.textContent = "No reports yet.";
+          list.append(empty);
+          return;
+        }
+        items.forEach(report => {
+          const row = document.createElement("div");
+          row.className = `mod-row mod-status-${report.status}`;
+          const meta = document.createElement("div");
+          meta.className = "mod-row-meta";
+          const title = document.createElement("strong");
+          title.textContent = `${report.status.toUpperCase()} · ${report.reportedUid}`;
+          const reason = document.createElement("p");
+          reason.textContent = report.reason;
+          const sub = document.createElement("small");
+          const when = report.createdAt?.toDate ? report.createdAt.toDate().toLocaleString() : "";
+          sub.textContent = `By ${report.reporterId}${when ? ` · ${when}` : ""}`;
+          meta.append(title, reason, sub);
+          row.append(meta);
+          if (report.status === "open") {
+            const btns = document.createElement("div");
+            btns.className = "mod-row-actions";
+            const resolve = document.createElement("button");
+            resolve.type = "button";
+            resolve.className = "btn btn-secondary";
+            resolve.textContent = "Resolve";
+            resolve.onclick = () => updateReportStatus(serverId, currentUser.uid, report.id, "resolved").catch(err => showError(err, "Could not update report"));
+            const dismiss = document.createElement("button");
+            dismiss.type = "button";
+            dismiss.className = "btn btn-link";
+            dismiss.textContent = "Dismiss";
+            dismiss.onclick = () => updateReportStatus(serverId, currentUser.uid, report.id, "dismissed").catch(err => showError(err, "Could not update report"));
+            btns.append(resolve, dismiss);
+            row.append(btns);
+          }
+          list.append(row);
+        });
+      },
+      err => {
+        list.textContent = err?.message || "Could not load reports.";
+      }
+    );
+  });
+}
+
+function openModLogModal() {
+  if (!activeServer) return;
+  const serverId = activeServer.id;
+  let stop = null;
+  openModal("Mod Log", "Recent moderation actions (append-only).", (modal, close) => {
+    const list = document.createElement("div");
+    list.className = "mod-list";
+    list.textContent = "Loading audit log…";
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn btn-primary";
+    closeBtn.textContent = "Close";
+    closeBtn.onclick = () => {
+      if (stop) stop();
+      close();
+    };
+    actions.append(closeBtn);
+    modal.append(list, actions);
+
+    stop = subscribeAuditLog(
+      serverId,
+      items => {
+        list.replaceChildren();
+        if (!items.length) {
+          const empty = document.createElement("p");
+          empty.className = "muted-note";
+          empty.textContent = "No moderation events yet.";
+          list.append(empty);
+          return;
+        }
+        items.forEach(entry => {
+          const row = document.createElement("div");
+          row.className = "mod-row";
+          const meta = document.createElement("div");
+          meta.className = "mod-row-meta";
+          const title = document.createElement("strong");
+          title.textContent = `${entry.action}${entry.targetId ? ` → ${entry.targetId}` : ""}`;
+          const sub = document.createElement("small");
+          const when = entry.createdAt?.toDate ? entry.createdAt.toDate().toLocaleString() : "";
+          sub.textContent = `By ${entry.actorId}${when ? ` · ${when}` : ""}${entry.reason ? ` · ${entry.reason}` : ""}`;
+          meta.append(title, sub);
+          row.append(meta);
+          list.append(row);
+        });
+      },
+      err => {
+        list.textContent = err?.message || "Could not load mod log.";
+      }
+    );
+  });
+}
 $("ambient-audio-btn").addEventListener("click", openAmbientAudioModal);
 $("menu-leave-server-btn").addEventListener("click", () => {
   closePopovers();
@@ -4215,7 +4562,8 @@ $("message-form").addEventListener("submit", async e => {
     await sendMessage(target, { ...profile, uid: currentUser.uid }, {
       text,
       replyTo: submittedReply,
-      imageURL
+      imageURL,
+      slowmodeSeconds: target.kind === "channel" ? activeChannel?.slowmodeSeconds || 0 : 0
     });
     const visibleTarget = activeTarget();
     const sameTarget = visibleTarget &&
