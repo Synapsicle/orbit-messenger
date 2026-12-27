@@ -230,10 +230,22 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(uid);
     }
 
+    function isDefaultServer(serverId) {
+      return serverId == 'orbit-hq';
+    }
+
     function isServerMember(serverId) {
       return isAuthenticated() &&
              exists(serverPath(serverId)) &&
-             request.auth.uid in get(serverPath(serverId)).data.memberIds;
+             (isDefaultServer(serverId) ||
+              request.auth.uid in get(serverPath(serverId)).data.memberIds);
+    }
+
+    function canPostInChannel(serverId, channelId) {
+      let channelData = get(channelPath(serverId, channelId)).data;
+      return isServerMember(serverId) &&
+             (channelData.get('readOnly', false) != true ||
+              hasServerPermission(serverId, 'manageMessages'));
     }
 
     function isServerAdminOrOwnerData(srv) {
@@ -392,7 +404,7 @@ service cloud.firestore {
       let fields = [
         'name', 'description', 'iconURL', 'iconColor', 'ownerId',
         'memberIds', 'roles', 'inviteCode', 'defaultChannelId',
-        'nicknames', 'welcomeMessage', 'createdAt', 'updatedAt'
+        'nicknames', 'welcomeMessage', 'isDefault', 'createdAt', 'updatedAt'
       ];
       let requiredFields = [
         'name', 'description', 'iconURL', 'iconColor', 'ownerId',
@@ -418,6 +430,7 @@ service cloud.firestore {
               (data.nicknames is map && data.nicknames.size() <= 500)) &&
              (!('welcomeMessage' in data) ||
               (data.welcomeMessage is string && data.welcomeMessage.size() <= 500)) &&
+             (!('isDefault' in data) || data.isDefault is bool) &&
              isValidInviteCode(data.inviteCode) &&
              isNonEmptyString(data.defaultChannelId, 1, 128) &&
              data.createdAt is timestamp &&
@@ -469,7 +482,7 @@ service cloud.firestore {
         'createdBy', 'createdAt', 'updatedAt'
       ];
       let allowed = [
-        'name', 'type', 'category', 'topic', 'position',
+        'name', 'type', 'category', 'topic', 'position', 'readOnly',
         'lastMessage', 'lastSenderId', 'lastMessageAt', 'activeVoiceUsers',
         'createdBy', 'createdAt', 'updatedAt'
       ];
@@ -480,6 +493,7 @@ service cloud.firestore {
              data.category is string && data.category.size() <= 40 &&
              data.topic is string && data.topic.size() <= 160 &&
              data.position is number && data.position >= 0 && data.position <= 10000 &&
+             (!('readOnly' in data) || data.readOnly is bool) &&
              data.lastMessage is string && data.lastMessage.size() <= 120 &&
              data.lastSenderId is string && data.lastSenderId.size() <= 128 &&
              (!('lastMessageAt' in data) || data.lastMessageAt is timestamp) &&
@@ -865,9 +879,12 @@ service cloud.firestore {
 
     match /servers/{serverId} {
       allow read: if isAuthenticated() &&
-                     request.auth.uid in resource.data.memberIds;
+                     (isDefaultServer(serverId) ||
+                      request.auth.uid in resource.data.memberIds);
 
       allow create: if isAuthenticated() &&
+                       !isDefaultServer(serverId) &&
+                       request.resource.data.get('isDefault', false) == false &&
                        isValidServer(request.resource.data) &&
                        request.resource.data.ownerId == request.auth.uid &&
                        request.resource.data.memberIds == [request.auth.uid] &&
@@ -881,7 +898,7 @@ service cloud.firestore {
 
       allow update: if isAuthenticated() &&
                        isValidServer(request.resource.data) &&
-                       areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'defaultChannelId']) &&
+                       areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'defaultChannelId', 'isDefault']) &&
                        request.resource.data.updatedAt == request.time &&
                        (
                          // (a1) Owner/admin updating server metadata or rotating invite code.
@@ -905,8 +922,9 @@ service cloud.firestore {
                           request.resource.data.roles.diff(resource.data.roles).changedKeys()
                             .hasOnly(resource.data.memberIds)) ||
 
-                         // (a3) A member with manageMembers can remove one non-owner member.
-                         (hasServerPermissionData(serverId, resource.data, 'manageMembers') &&
+                         // (a3) A member with manageMembers can remove one non-owner member (non-default servers only).
+                         (!isDefaultServer(serverId) &&
+                          hasServerPermissionData(serverId, resource.data, 'manageMembers') &&
                           request.resource.data.diff(resource.data).affectedKeys()
                             .hasOnly(['memberIds', 'roles', 'nicknames', 'updatedAt']) &&
                           resource.data.ownerId in request.resource.data.memberIds &&
@@ -923,8 +941,9 @@ service cloud.firestore {
                             request.resource.data.nicknames.diff(resource.data.nicknames).removedKeys()
                               .hasOnly(resource.data.roles.diff(request.resource.data.roles).removedKeys())))) ||
 
-                         // (b) Self-join with a valid invite code pointing to this server.
-                         (!(request.auth.uid in resource.data.memberIds) &&
+                         // (b) Self-join with a valid invite code pointing to this server (non-default servers only).
+                         (!isDefaultServer(serverId) &&
+                          !(request.auth.uid in resource.data.memberIds) &&
                           request.auth.uid in request.resource.data.memberIds &&
                           request.resource.data.diff(resource.data).affectedKeys()
                             .hasOnly(['memberIds', 'roles', 'updatedAt']) &&
@@ -938,8 +957,9 @@ service cloud.firestore {
                           exists(invitePath(resource.data.inviteCode)) &&
                           get(invitePath(resource.data.inviteCode)).data.serverId == serverId) ||
 
-                         // (c) Self-leave by a non-owner member.
-                         (request.auth.uid in resource.data.memberIds &&
+                         // (c) Self-leave by a non-owner member (non-default servers only).
+                         (!isDefaultServer(serverId) &&
+                          request.auth.uid in resource.data.memberIds &&
                           request.auth.uid != resource.data.ownerId &&
                           !(request.auth.uid in request.resource.data.memberIds) &&
                           request.resource.data.diff(resource.data).affectedKeys()
@@ -968,6 +988,7 @@ service cloud.firestore {
                        );
 
       allow delete: if isAuthenticated() &&
+                       !isDefaultServer(serverId) &&
                        resource.data.ownerId == request.auth.uid;
 
       match /roles/{roleId} {
@@ -1018,11 +1039,13 @@ service cloud.firestore {
                            // (a) Server owner/admin updating channel metadata.
                            (hasServerPermission(serverId, 'manageChannels') &&
                             request.resource.data.diff(resource.data).affectedKeys()
-                              .hasOnly(['name', 'topic', 'category', 'position', 'updatedAt']) &&
+                              .hasOnly(['name', 'topic', 'category', 'position', 'readOnly', 'updatedAt']) &&
                             request.resource.data.updatedAt == request.time) ||
 
                            // (b) Server member updating last-message preview when sending a message.
                            (isServerMember(serverId) &&
+                            (resource.data.get('readOnly', false) != true ||
+                             hasServerPermission(serverId, 'manageMessages')) &&
                             request.resource.data.diff(resource.data).affectedKeys()
                               .hasOnly(['lastMessage', 'lastSenderId', 'lastMessageAt', 'updatedAt']) &&
                             request.resource.data.lastSenderId == request.auth.uid &&
@@ -1055,7 +1078,8 @@ service cloud.firestore {
                            request.resource.data.editedAt == null &&
                            request.resource.data.reactions.size() == 0 &&
                            request.resource.data.createdAt == request.time &&
-                           ((isServerMember(serverId) && exists(channelPath(serverId, channelId))) ||
+                           ((exists(channelPath(serverId, channelId)) &&
+                             canPostInChannel(serverId, channelId)) ||
                             (isServerOwnerAfter(serverId) &&
                              existsAfter(channelPath(serverId, channelId))));
 

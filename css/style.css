@@ -2682,3 +2682,15 @@ body {
     right: 8px;
   }
 }
+
+/* Read-only channel badge */
+.ch-readonly-badge {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #949ba4);
+  background: rgba(148, 155, 164, 0.16);
+}
