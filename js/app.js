@@ -13,7 +13,10 @@ import {
   fallbackAvatar
 } from "./users.js";
 import {
+  subscribeDefaultServer,
   subscribeMyServers,
+  isDefaultServer,
+  mergeDefaultServer,
   subscribeChannels,
   subscribeServerRoles,
   createServer,
@@ -170,6 +173,9 @@ let messagesContextMenu = null;
 let profileHoverAnchor = null;
 
 // Unsubscribers & timers
+let defaultServer = null;
+let userServers = [];
+let defaultServerUnsub = null;
 let serversUnsub = null;
 let channelsUnsub = null;
 let serverRolesUnsub = null;
@@ -209,6 +215,53 @@ function hasServerPermission(permission, server = activeServer) {
   if (role === "owner" || role === "admin") return true;
   const customRole = (serverRolesCache.get(server.id) || []).find(item => item.id === role);
   return customRole?.permissions?.includes(permission) || false;
+}
+
+function canPostInActiveChannel() {
+  if (viewMode !== "server" || !activeServer || !activeChannel) return true;
+  if (activeChannel.readOnly !== true) return true;
+  return hasServerPermission("manageMessages", activeServer);
+}
+
+function syncComposerState() {
+  const input = $("message-input");
+  const sendBtn = $("send-button");
+  if (!input || !sendBtn) return;
+  const locked = !canPostInActiveChannel();
+  input.disabled = locked;
+  sendBtn.disabled = locked || sendingMessage;
+  if (viewMode === "server" && activeChannel) {
+    input.placeholder = locked
+      ? `Only staff can post in #${activeChannel.name}.`
+      : `Message #${activeChannel.name}`;
+  }
+}
+
+function serverMemberCountLabel(server) {
+  if (!server) return "";
+  if (isDefaultServer(server)) return "Official server";
+  const count = server.memberIds?.length || 0;
+  return `${count} ${count === 1 ? "member" : "members"}`;
+}
+
+function applyMergedServers() {
+  servers = mergeDefaultServer(defaultServer, userServers);
+  openPendingMessagePermalink("channel");
+  if (activeServer) {
+    const updated = servers.find(s => s.id === activeServer.id);
+    if (updated) {
+      activeServer = updated;
+      $("active-server-name").textContent = updated.name;
+      $("active-server-count").textContent = serverMemberCountLabel(updated);
+      renderChannels();
+      renderMemberList();
+      renderMessages();
+      syncComposerState();
+    } else {
+      openHome();
+    }
+  }
+  renderServerRail();
 }
 
 function serverRoleName(roleId, server = activeServer) {
@@ -555,11 +608,11 @@ function renderServerRail() {
   const list = $("server-list");
   list.replaceChildren();
   servers.forEach(server => {
-    const memberCount = server.memberIds?.length || 0;
+    const countLabel = serverMemberCountLabel(server);
     const btn = document.createElement("button");
     btn.className = `rail-item${viewMode === "server" && activeServer?.id === server.id ? " active" : ""}`;
-    btn.dataset.tooltip = `${server.name} · ${memberCount} ${memberCount === 1 ? "member" : "members"}`;
-    btn.setAttribute("aria-label", `${server.name}, ${memberCount} ${memberCount === 1 ? "member" : "members"}`);
+    btn.dataset.tooltip = `${server.name} · ${countLabel}`;
+    btn.setAttribute("aria-label", `${server.name}, ${countLabel}`);
 
     const pill = document.createElement("span");
     pill.className = "rail-pill";
@@ -710,9 +763,10 @@ function renderChannels() {
   $("menu-create-channel-btn").classList.toggle("hidden", !canManageChannels);
   $("menu-server-settings-btn").classList.toggle("hidden", !canManageServer);
   $("menu-manage-roles-btn").classList.toggle("hidden", activeServer?.ownerId !== currentUser?.uid);
-  $("menu-invite-btn").classList.toggle("hidden", !activeServer?.memberIds?.includes(currentUser?.uid));
-  $("menu-leave-server-btn").classList.toggle("hidden", activeServer?.ownerId === currentUser?.uid);
-  $("menu-delete-server-btn").classList.toggle("hidden", activeServer?.ownerId !== currentUser?.uid);
+  const isDefault = isDefaultServer(activeServer);
+  $("menu-invite-btn").classList.toggle("hidden", isDefault || !activeServer?.memberIds?.includes(currentUser?.uid));
+  $("menu-leave-server-btn").classList.toggle("hidden", isDefault || activeServer?.ownerId === currentUser?.uid);
+  $("menu-delete-server-btn").classList.toggle("hidden", isDefault || activeServer?.ownerId !== currentUser?.uid);
 
   const hashSvg =
     '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>';
@@ -746,6 +800,14 @@ function renderChannels() {
     name.textContent = ch.name;
 
     row.append(icon, name);
+    if (ch.readOnly) {
+      const lockBadge = document.createElement("span");
+      lockBadge.className = "ch-readonly-badge";
+      lockBadge.textContent = "RO";
+      lockBadge.title = "Read-only channel (staff only)";
+      lockBadge.setAttribute("aria-label", "Read-only channel");
+      row.append(lockBadge);
+    }
     const channelPreferenceKey = `channel:${activeServer.id}:${ch.id}`;
     const channelUnread =
       ch.lastSenderId !== currentUser?.uid &&
@@ -861,12 +923,25 @@ async function renderMemberList() {
   $("members-toggle-btn").classList.toggle("active", shouldShow);
   if (!shouldShow) return;
 
-  const ids =
-    viewMode === "server"
-      ? activeServer.memberIds || []
-      : activeConversation.participantIds || [];
-
-  const members = await getUsersByIds(ids, usersCache);
+  let members = [];
+  if (viewMode === "server" && isDefaultServer(activeServer)) {
+    const staffIds = [...new Set([activeServer.ownerId, ...Object.keys(activeServer.roles || {}), currentUser?.uid].filter(Boolean))];
+    const [staff, recent] = await Promise.all([
+      getUsersByIds(staffIds, usersCache),
+      listRecentUsers(currentUser?.uid, 50)
+    ]);
+    const unique = new Map();
+    [...staff, ...recent].forEach(item => {
+      if (item?.uid) unique.set(item.uid, item);
+    });
+    members = [...unique.values()];
+  } else {
+    const ids =
+      viewMode === "server"
+        ? activeServer.memberIds || []
+        : activeConversation.participantIds || [];
+    members = await getUsersByIds(ids, usersCache);
+  }
   container.replaceChildren();
 
   const buckets = {
@@ -2103,6 +2178,7 @@ async function openConversation(conv) {
     ? `${conv.participantIds.length} members`
     : selectedPeer?.statusText || `@${selectedPeer?.username || "user"}`;
   $("message-input").placeholder = `Message ${isGroup ? conv.name : `@${selectedPeer?.username || "user"}`}`;
+  syncComposerState();
   savePrivatePreferences(rememberPrivateTarget(privatePreferences, {
     kind: "dm",
     id: conv.id,
@@ -2135,7 +2211,7 @@ function openServer(server) {
   $("dm-nav-content").classList.add("hidden");
   $("server-nav-content").classList.remove("hidden");
   $("active-server-name").textContent = server.name;
-  $("active-server-count").textContent = `${server.memberIds?.length || 0} members`;
+  $("active-server-count").textContent = serverMemberCountLabel(server);
 
   if (serverRolesUnsub) serverRolesUnsub();
   serverRolesUnsub = subscribeServerRoles(
@@ -2236,7 +2312,7 @@ function selectTextChannel(channel) {
   $("stage-icon").textContent = "#";
   $("chat-title").textContent = channel.name;
   $("chat-subtitle").textContent = channel.topic || `Welcome to #${channel.name}`;
-  $("message-input").placeholder = `Message #${channel.name}`;
+  syncComposerState();
   savePrivatePreferences(rememberPrivateTarget(privatePreferences, {
     kind: "channel",
     serverId: activeServer.id,
@@ -3389,6 +3465,7 @@ function openUserProfileCard(member) {
       if (
         viewMode === "server" &&
         activeServer &&
+        !isDefaultServer(activeServer) &&
         member.uid !== activeServer.ownerId &&
         hasServerPermission("manageMembers")
       ) {
@@ -4108,6 +4185,10 @@ $("message-form").addEventListener("submit", async e => {
   e.preventDefault();
   const target = activeTarget();
   if (!target || sendingMessage) return;
+  if (!canPostInActiveChannel()) {
+    toast("Only staff can post in this channel.");
+    return;
+  }
   const input = $("message-input");
   const text = input.value;
   const imageURL = pendingImageURL;
@@ -4376,26 +4457,21 @@ onAuthStateChanged(auth, async user => {
       if (currentUser) heartbeatPresence(currentUser.uid).catch(() => {});
     }, 60 * 1000);
 
+    if (defaultServerUnsub) defaultServerUnsub();
+    defaultServerUnsub = subscribeDefaultServer(
+      item => {
+        defaultServer = item;
+        applyMergedServers();
+      },
+      err => console.warn("[Orbit] Default server unavailable:", err?.message || err)
+    );
+
     if (serversUnsub) serversUnsub();
     serversUnsub = subscribeMyServers(
       user.uid,
       items => {
-        servers = items;
-        openPendingMessagePermalink("channel");
-        if (activeServer) {
-          const updated = servers.find(s => s.id === activeServer.id);
-          if (updated) {
-            activeServer = updated;
-            $("active-server-name").textContent = updated.name;
-            $("active-server-count").textContent = `${updated.memberIds?.length || 0} members`;
-            renderChannels();
-            renderMemberList();
-            renderMessages();
-          } else {
-            openHome();
-          }
-        }
-        renderServerRail();
+        userServers = items;
+        applyMergedServers();
       },
       err => showError(err, "Could not load servers")
     );

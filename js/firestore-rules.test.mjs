@@ -72,3 +72,38 @@ test("pin and unpin controls are hidden from channel members without permission"
     /if \(viewMode !== "server" \|\| hasServerPermission\("manageMessages", activeServer\)\) \{\s*head\.append\(who, unpin\)/
   );
 });
+
+test("default server orbit-hq uses implicit membership and blocks spoof, leave, kick, and delete", () => {
+  const defaultFn = getRuleFunction("isDefaultServer");
+  assert.match(defaultFn, /serverId\s*==\s*'orbit-hq'/);
+
+  const memberFn = getRuleFunction("isServerMember");
+  assert.match(memberFn, /isDefaultServer\(serverId\)/);
+
+  assert.match(
+    compactRules,
+    /allow create: if isAuthenticated\(\) && !isDefaultServer\(serverId\) && request\.resource\.data\.get\('isDefault', false\) == false/
+  );
+  assert.match(
+    compactRules,
+    /allow delete: if isAuthenticated\(\) && !isDefaultServer\(serverId\) && resource\.data\.ownerId == request\.auth\.uid;/
+  );
+  assert.match(compactRules, /areImmutableFieldsUnchanged\(\['ownerId', 'createdAt', 'defaultChannelId', 'isDefault'\]\)/);
+  assert.match(compactRules, /\(!isDefaultServer\(serverId\) && hasServerPermissionData\(serverId, resource\.data, 'manageMembers'\)/);
+  assert.match(compactRules, /\(!isDefaultServer\(serverId\) && request\.auth\.uid in resource\.data\.memberIds && request\.auth\.uid != resource\.data\.ownerId/);
+});
+
+test("read-only channels restrict message creation and preview updates to manageMessages staff", () => {
+  const postFn = getRuleFunction("canPostInChannel");
+  assert.match(postFn, /channelData\.get\('readOnly', false\) != true/);
+  assert.match(postFn, /hasServerPermission\(serverId, 'manageMessages'\)/);
+
+  assert.match(
+    compactRules,
+    /exists\(channelPath\(serverId, channelId\)\) && canPostInChannel\(serverId, channelId\)/
+  );
+  assert.match(
+    compactRules,
+    /resource\.data\.get\('readOnly', false\) != true \|\| hasServerPermission\(serverId, 'manageMessages'\)/
+  );
+});

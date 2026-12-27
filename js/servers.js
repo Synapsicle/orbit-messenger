@@ -72,6 +72,28 @@ export function serverMonogram(name = "S") {
   return (words[0] || "S").slice(0, 2).toUpperCase();
 }
 
+export const DEFAULT_SERVER_ID = "orbit-hq";
+export const DEFAULT_SERVER_OWNER_ID = "SAJivfDuvTcdKjIRNBub4zD3GMF3";
+
+export function isDefaultServer(serverOrId) {
+  if (!serverOrId) return false;
+  if (typeof serverOrId === "string") return serverOrId === DEFAULT_SERVER_ID;
+  return serverOrId.id === DEFAULT_SERVER_ID || serverOrId.isDefault === true;
+}
+
+export function mergeDefaultServer(defaultServer, userServers = []) {
+  const rest = userServers.filter(item => item && item.id !== DEFAULT_SERVER_ID && item.id !== defaultServer?.id);
+  return defaultServer ? [defaultServer, ...rest] : rest;
+}
+
+export function subscribeDefaultServer(callback, onError) {
+  return onSnapshot(
+    doc(db, "servers", DEFAULT_SERVER_ID),
+    snap => callback(snap.exists() ? { id: snap.id, ...snap.data(), isDefault: true } : null),
+    onError
+  );
+}
+
 export function subscribeMyServers(uid, callback, onError) {
   const q = query(
     collection(db, "servers"),
@@ -354,6 +376,9 @@ export async function joinServerByCode(rawCode, uid) {
 }
 
 export async function leaveServer(server, uid) {
+  if (isDefaultServer(server)) {
+    throw new Error("You cannot leave the default server.");
+  }
   if (server.ownerId === uid) {
     throw new Error("Transfer ownership or delete the server before leaving.");
   }
@@ -427,6 +452,9 @@ export async function setServerNickname(serverId, uid, nickname) {
 }
 
 export async function kickMember(server, targetUid) {
+  if (isDefaultServer(server)) {
+    throw new Error("Members cannot be removed from the default server.");
+  }
   if (targetUid === server.ownerId) throw new Error("You cannot kick the server owner.");
   await updateDoc(
     doc(db, "servers", server.id),
@@ -442,6 +470,9 @@ export async function kickMember(server, targetUid) {
 }
 
 export async function deleteServer(server) {
+  if (isDefaultServer(server)) {
+    throw new Error("The default server cannot be deleted.");
+  }
   const batch = writeBatch(db);
   if (server.inviteCode) {
     batch.delete(doc(db, "invites", server.inviteCode));
