@@ -19,7 +19,8 @@
       "**/node_modules/**",
       "firestore.rules",
       "firestore.indexes.json",
-      "README.md"
+      "README.md",
+      "**/*.test.mjs"
     ],
     "headers": [
       {
