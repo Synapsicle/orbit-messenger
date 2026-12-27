@@ -47,3 +47,9 @@ test("applies custom colors and clears overrides when switching to a preset", ()
   assert.equal(attributes["data-theme"], "light");
   assert.equal(variables.size, 0);
 });
+
+test("supports all built-in Orbit theme presets", () => {
+  for (const preset of ["dark", "light", "midnight", "sunset", "forest", "ocean", "sakura", "custom"]) {
+    assert.equal(normalizeThemeSettings(preset).theme, preset);
+  }
+});

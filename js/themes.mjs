@@ -1,4 +1,4 @@
-export const THEME_PRESETS = ["dark", "light", "midnight", "custom"];
+export const THEME_PRESETS = ["dark", "light", "midnight", "sunset", "forest", "ocean", "sakura", "custom"];
 
 export const DEFAULT_CUSTOM_THEME = Object.freeze({
   background: "#1e1f22",
