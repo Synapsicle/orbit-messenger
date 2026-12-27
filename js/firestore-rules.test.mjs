@@ -107,3 +107,16 @@ test("read-only channels restrict message creation and preview updates to manage
     /resource\.data\.get\('readOnly', false\) != true \|\| hasServerPermission\(serverId, 'manageMessages'\)/
   );
 });
+
+test("default server allows owner to assign/change/remove roles for implicit members and honors their permissions", () => {
+  const permFn = getRuleFunction("hasServerPermissionData");
+  assert.match(permFn, /\(isDefaultServer\(serverId\) \|\| request\.auth\.uid in srv\.memberIds\)/);
+
+  const adminFn = getRuleFunction("isServerAdminOrOwnerData");
+  assert.match(adminFn, /\(isDefaultServer\(serverId\) \|\| request\.auth\.uid in srv\.memberIds\)/);
+
+  assert.match(
+    compactRules,
+    /\(isDefaultServer\(serverId\) && request\.resource\.data\.roles\.diff\(resource\.data\.roles\)\.affectedKeys\(\)\.size\(\) == 1/
+  );
+});
