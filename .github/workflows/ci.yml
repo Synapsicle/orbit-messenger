@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate JSON config files
+        run: npm run check
+
+      - name: Check JS syntax
+        run: |
+          for file in js/*.js js/*.mjs; do
+            node --check "$file"
+          done
+
+      - name: Run unit tests
+        run: npm test
