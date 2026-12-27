@@ -9,6 +9,7 @@ import {
   where,
   orderBy,
   limit,
+  limitToLast,
   onSnapshot,
   serverTimestamp,
   updateDoc,
@@ -47,6 +48,11 @@ function messageDoc(rawTarget, messageId) {
   return doc(db, "conversations", target.id, "messages", messageId);
 }
 
+export async function getMessage(target, messageId) {
+  const snapshot = await getDoc(messageDoc(target, messageId));
+  return snapshot.exists() ? { id: snapshot.id, ...snapshot.data() } : null;
+}
+
 function typingCollection(rawTarget) {
   const target = normalizeTarget(rawTarget);
   if (target.kind === "channel") {
@@ -69,14 +75,103 @@ export function subscribeConversations(uid, callback, onError) {
   );
 }
 
-export function subscribeMessages(target, callback, onError) {
-  return onSnapshot(
-    query(messagesCollection(target), orderBy("createdAt", "asc"), limit(300)),
-    snap => {
-      callback(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-    },
-    onError
-  );
+export function subscribeMessages(target, callback, onError, aroundMessageId = "") {
+  const collectionRef = messagesCollection(target);
+  if (!aroundMessageId) {
+    return onSnapshot(
+      query(collectionRef, orderBy("createdAt", "asc"), limitToLast(300)),
+      snap => {
+        callback(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      },
+      onError
+    );
+  }
+
+  let cancelled = false;
+  const unsubscribers = [];
+  const unsubscribe = () => {
+    cancelled = true;
+    unsubscribers.forEach(stop => stop());
+  };
+
+  getDoc(messageDoc(target, aroundMessageId)).then(targetSnapshot => {
+    if (cancelled) return;
+    if (!targetSnapshot.exists()) {
+      onError(new Error("The linked message is unavailable or has been deleted."));
+      return;
+    }
+    const targetData = targetSnapshot.data();
+    const targetTime = targetData.createdAt;
+    if (!targetTime) {
+      onError(new Error("The linked message does not have a valid timestamp."));
+      return;
+    }
+
+    let beforeMessages = [];
+    let afterMessages = [];
+    let beforeLoaded = false;
+    let afterLoaded = false;
+    let linkedMessage = { id: targetSnapshot.id, ...targetData };
+    const publish = () => {
+      if (cancelled || !beforeLoaded || !afterLoaded) return;
+      callback([...beforeMessages, linkedMessage, ...afterMessages].sort((a, b) => {
+        const timeDifference =
+          (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0);
+        return timeDifference || a.id.localeCompare(b.id);
+      }));
+    };
+    const beforeQuery = query(
+      collectionRef,
+      where("createdAt", "<", targetTime),
+      orderBy("createdAt", "desc"),
+      limit(150)
+    );
+    const afterQuery = query(
+      collectionRef,
+      where("createdAt", ">", targetTime),
+      orderBy("createdAt", "asc"),
+      limit(150)
+    );
+    unsubscribers.push(onSnapshot(
+      beforeQuery,
+      snapshot => {
+        beforeMessages = snapshot.docs.map(docSnapshot => ({
+          id: docSnapshot.id,
+          ...docSnapshot.data()
+        })).reverse();
+        beforeLoaded = true;
+        publish();
+      },
+      onError
+    ));
+    unsubscribers.push(onSnapshot(
+      afterQuery,
+      snapshot => {
+        afterMessages = snapshot.docs.map(docSnapshot => ({
+          id: docSnapshot.id,
+          ...docSnapshot.data()
+        }));
+        afterLoaded = true;
+        publish();
+      },
+      onError
+    ));
+    unsubscribers.push(onSnapshot(
+      messageDoc(target, aroundMessageId),
+      snapshot => {
+        if (!snapshot.exists()) {
+          onError(new Error("The linked message is unavailable or has been deleted."));
+          return;
+        }
+        linkedMessage = { id: snapshot.id, ...snapshot.data() };
+        publish();
+      },
+      onError
+    ));
+  }).catch(error => {
+    if (!cancelled) onError(error);
+  });
+  return unsubscribe;
 }
 
 export function subscribePinnedMessages(target, callback, onError) {
@@ -126,7 +221,22 @@ export async function sendMessage(rawTarget, user, payload) {
   }
 
   const pRef = parentRef(target);
-  const messageRef = doc(messagesCollection(target));
+  const messageRef = payload?.messageId
+    ? messageDoc(target, payload.messageId)
+    : doc(messagesCollection(target));
+  if (payload?.messageId) {
+    const existing = await getDoc(messageRef);
+    if (existing.exists()) {
+      const saved = existing.data();
+      if (
+        saved.senderId === user.uid &&
+        saved.text === body &&
+        saved.imageURL === imageURL &&
+        (saved.replyTo?.id || null) === (replyTo?.id || null)
+      ) return;
+      throw new Error("This message retry ID is already in use.");
+    }
+  }
   const summary = body ? body.slice(0, 120) : "Shared an image";
 
   const msgData = {
@@ -170,7 +280,12 @@ export async function sendMessage(rawTarget, user, payload) {
       updatedAt: serverTimestamp(),
       unreadCounts
     });
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (error && typeof error === "object") error.messageId = messageRef.id;
+      throw error;
+    }
   } else {
     const batch = writeBatch(db);
     batch.set(messageRef, msgData);
@@ -180,7 +295,12 @@ export async function sendMessage(rawTarget, user, payload) {
       lastMessageAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (error && typeof error === "object") error.messageId = messageRef.id;
+      throw error;
+    }
   }
 }
 

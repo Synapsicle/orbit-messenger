@@ -15,7 +15,12 @@ import {
 import {
   subscribeMyServers,
   subscribeChannels,
+  subscribeServerRoles,
   createServer,
+  createServerRole,
+  listServerRoles,
+  updateServerRole,
+  deleteServerRole,
   updateServer,
   deleteServer,
   createChannel,
@@ -26,16 +31,21 @@ import {
   leaveServer,
   updateMemberRole,
   kickMember,
+  setServerNickname,
   joinVoiceChannel,
   updateVoiceState,
   leaveVoiceChannel,
   serverMonogram,
-  randomServerColor
+  randomServerColor,
+  SERVER_COLOR_PRESETS
 } from "./servers.js";
+import { SERVER_ROLE_PERMISSIONS } from "./server-roles.mjs";
+import { createAmbientAudio, normalizeAmbientVolume } from "./ambient-audio.mjs";
 import {
   subscribeConversations,
   subscribeMessages,
   subscribePinnedMessages,
+  getMessage,
   openDirectConversation,
   sendMessage,
   editMessage,
@@ -48,6 +58,31 @@ import {
   createGroupConversation
 } from "./messages.js";
 import { getUsersByIds, changeGroupMembers, leaveGroup, renameGroup } from "./groups.js";
+import { applyTheme, normalizeThemeSettings } from "./themes.mjs";
+import {
+  DEFAULT_DEVICE_PREFERENCES,
+  normalizeDevicePreferences,
+  readDevicePreferences,
+  targetPreferenceKey,
+  writeDevicePreferences
+} from "./preferences.mjs";
+import {
+  DEFAULT_PRIVATE_PREFERENCES,
+  isPrivateBookmarkForTarget,
+  normalizePrivatePreferences,
+  rememberPrivateTarget,
+  togglePrivateId
+} from "./private-data.mjs";
+import {
+  deletePrivateDataEntry,
+  getPrivateDraft,
+  readPrivatePreferencesEntry,
+  savePrivateDraft,
+  savePrivatePreferences as persistPrivatePreferences,
+  setPrivateBookmark,
+  subscribePrivateData
+} from "./private-data.js";
+import { subscribeFriendRequests, sendFriendRequest, updateFriendRequest } from "./friends.js";
 import {
   startCall,
   watchIncomingCalls,
@@ -55,13 +90,15 @@ import {
   declineCall,
   endCall,
   toggleMic,
-  toggleCamera,
-  configureTurnServers
+  toggleCamera
 } from "./calls.js";
 import { renderMarkdown, validateImageUrl } from "./markdown.js";
-
-// Optional TURN servers can be attached via window.ORBIT_TURN_SERVERS before module load.
-configureTurnServers(window.ORBIT_TURN_SERVERS || []);
+import {
+  createMessagePermalink,
+  createPageRouteUrl,
+  parseMessagePermalink,
+  resolveMessageRouteTarget
+} from "./message-links.mjs";
 
 const $ = id => document.getElementById(id);
 
@@ -78,6 +115,7 @@ let servers = [];
 let channels = [];
 let conversations = [];
 let usersCache = new Map();
+let serverRolesCache = new Map();
 
 // Active view: { mode: "home" } | { mode: "dm", conversationId } | { mode: "server", serverId, channelId }
 let viewMode = "home";
@@ -100,18 +138,52 @@ let editingMessageId = null;
 let memberListOpen = true;
 let activeIncomingCall = null;
 let emojiPickerContext = null; // { mode: "composer" } | { mode: "reaction", messageId }
+let ambientAudio = null;
+let ambientPlaying = false;
+let ambientVolume = initialAmbientVolume();
+let devicePreferences = normalizeDevicePreferences();
+let privatePreferences = normalizePrivatePreferences(DEFAULT_PRIVATE_PREFERENCES);
+let privateEntries = [];
+let privateDataLoaded = false;
+let privatePreferencesDirty = false;
+let pendingPrivatePreferencePatches = [];
+let draftRestoreGeneration = 0;
+let savedMessagesRenderGeneration = 0;
+const draftCache = new Map();
+const pendingDraftWrites = new Map();
+let friendRequests = [];
+let messageSnapshotLoaded = false;
+let messageUnreadCount = 0;
+let newMessageDividerId = null;
+let failedSend = null;
+let sendingMessage = false;
+let pendingChannelId = null;
+let jumpToMessageId = null;
+let pendingMessagePermalink = parseMessagePermalink(location.href);
+let profileHoverCard = null;
+let profileHoverTimer = null;
+let conversationSnapshotLoaded = false;
+let previousConversationMessages = new Map();
+let previousChannelMessages = new Map();
+const channelSnapshotsLoaded = new Set();
+let messagesContextMenu = null;
+let profileHoverAnchor = null;
 
 // Unsubscribers & timers
 let serversUnsub = null;
 let channelsUnsub = null;
+let serverRolesUnsub = null;
 let conversationUnsub = null;
 let messageUnsub = null;
 let pinsUnsub = null;
 let typingUnsub = null;
 let incomingUnsub = null;
+let friendRequestsUnsub = null;
+let privateDataUnsub = null;
 let searchTimer = null;
 let typingTimer = null;
 let heartbeatTimer = null;
+let privatePreferencesSaveTimer = null;
 
 const avatar = user => user?.photoURL || fallbackAvatar(user?.displayName || user?.username || "U");
 
@@ -131,9 +203,224 @@ function myRoleInServer(server = activeServer) {
   return server.roles?.[currentUser.uid] || "member";
 }
 
-function isServerMod(server = activeServer) {
+function hasServerPermission(permission, server = activeServer) {
+  if (!server || !currentUser) return false;
   const role = myRoleInServer(server);
-  return role === "owner" || role === "admin";
+  if (role === "owner" || role === "admin") return true;
+  const customRole = (serverRolesCache.get(server.id) || []).find(item => item.id === role);
+  return customRole?.permissions?.includes(permission) || false;
+}
+
+function serverRoleName(roleId, server = activeServer) {
+  if (roleId === "owner" || roleId === "admin" || roleId === "member") return roleId;
+  return (serverRolesCache.get(server?.id) || []).find(item => item.id === roleId)?.name || "member";
+}
+
+function serverMemberName(uid, fallback, server = activeServer) {
+  return server?.nicknames?.[uid] || fallback || "User";
+}
+
+function currentTarget() {
+  return activeTarget();
+}
+
+function saveDevicePreferences(next) {
+  try {
+    devicePreferences = writeDevicePreferences(currentUser.uid, next);
+    applyDevicePreferences();
+    return true;
+  } catch (error) {
+    console.warn("Could not save device preferences:", error);
+    toast("Could not save this preference on this device.", "error");
+    return false;
+  }
+}
+
+function savePrivatePreferences(next, immediate = false) {
+  const previous = privatePreferences;
+  privatePreferences = normalizePrivatePreferences(next);
+  if (!privateDataLoaded) {
+    pendingPrivatePreferencePatches.push({ previous, next: privatePreferences });
+  } else {
+    privatePreferencesDirty = true;
+  }
+  renderChannels();
+  renderConversationList();
+  clearTimeout(privatePreferencesSaveTimer);
+  const persist = async () => {
+    if (!currentUser || !privateDataLoaded || !privatePreferencesDirty) return;
+    try {
+      await persistPrivatePreferences(currentUser.uid, privatePreferences);
+      privatePreferencesDirty = false;
+    } catch (error) {
+      console.warn("Could not save private account preferences:", error);
+      toast("Private preferences could not be saved. They remain only in memory until reconnected.", "error");
+    }
+  };
+  if (immediate) void persist();
+  else privatePreferencesSaveTimer = setTimeout(persist, 350);
+}
+
+function applyDevicePreferences() {
+  const root = document.documentElement;
+  root.style.setProperty("--sidebar-width", `${devicePreferences.sidebarWidth}px`);
+  root.style.setProperty("--app-font-scale", String(devicePreferences.fontScale));
+  root.dataset.density = devicePreferences.density;
+  memberListOpen = devicePreferences.memberListOpen;
+  renderMemberList();
+}
+
+function saveDraft(target = currentTarget(), immediate = false) {
+  if (!target || !currentUser) return;
+  const key = targetPreferenceKey(target);
+  const draft = {
+    text: $("message-input").value,
+    imageURL: pendingImageURL
+  };
+  draftCache.set(key, draft);
+  const previousPending = pendingDraftWrites.get(key);
+  clearTimeout(previousPending?.timer);
+  const pending = { target, draft, timer: null };
+  pendingDraftWrites.set(key, pending);
+  if (immediate) void persistPendingDraft(key, pending);
+  else {
+    pending.timer = setTimeout(() => persistPendingDraft(key, pending), 450);
+    pendingDraftWrites.set(key, pending);
+  }
+}
+
+async function persistPendingDraft(key, pending) {
+  if (pendingDraftWrites.get(key) !== pending || !currentUser) return;
+  try {
+    await savePrivateDraft(currentUser.uid, pending.target, pending.draft);
+    if (pendingDraftWrites.get(key) === pending) pendingDraftWrites.delete(key);
+  } catch (error) {
+    console.warn("Could not save private message draft:", error);
+    toast("Draft could not be saved securely. It remains only in memory until reconnected.", "error");
+  }
+}
+
+async function restoreDraft(target) {
+  if (!target) return;
+  const key = targetPreferenceKey(target);
+  const restoreId = ++draftRestoreGeneration;
+  $("message-input").value = "";
+  pendingImageURL = "";
+  $("message-input").style.height = "auto";
+  renderReplyBanner();
+  renderAttachPreview();
+  updateCharacterCounter();
+  const draftBeforeLoad = draftCache.get(key);
+  let draft = draftBeforeLoad || { text: "", imageURL: "" };
+  if (!draftBeforeLoad) {
+    try {
+      draft = await getPrivateDraft(currentUser.uid, target) || draft;
+      draftCache.set(key, draft);
+    } catch (error) {
+      console.warn("Could not load private message draft:", error);
+      toast("Draft is unavailable while offline. No message content was saved on this device.", "error");
+    }
+  }
+  if (
+    restoreId !== draftRestoreGeneration ||
+    !activeTarget() ||
+    targetPreferenceKey(activeTarget()) !== key ||
+    $("message-input").value !== ""
+  ) return;
+  $("message-input").value = draft.text;
+  pendingImageURL = draft.imageURL;
+  $("message-input").style.height = "auto";
+  $("message-input").style.height = `${Math.min($("message-input").scrollHeight, 160)}px`;
+  renderReplyBanner();
+  renderAttachPreview();
+  updateCharacterCounter();
+}
+
+function isFavoriteChannel(serverId, channelId) {
+  return privatePreferences.favoriteChannels.includes(`${serverId}:${channelId}`);
+}
+
+function copyText(text, successMessage = "Copied to clipboard.") {
+  const value = String(text || "");
+  return (async () => {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+    } else {
+      const helper = document.createElement("textarea");
+      helper.value = value;
+      helper.style.position = "fixed";
+      helper.style.opacity = "0";
+      document.body.append(helper);
+      helper.select();
+      const copied = document.execCommand("copy");
+      helper.remove();
+      if (!copied) throw new Error("Clipboard access is unavailable.");
+    }
+    toast(successMessage, "success");
+  })();
+}
+
+function confirmAction(title, description, label, onConfirm) {
+  openModal(title, description, (modal, close) => {
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn btn-link";
+    cancel.textContent = "Cancel";
+    cancel.onclick = close;
+    const confirm = document.createElement("button");
+    confirm.type = "button";
+    confirm.className = "btn btn-danger";
+    confirm.textContent = label;
+    confirm.onclick = async () => {
+      confirm.disabled = true;
+      try {
+        await onConfirm();
+        close();
+      } catch (error) {
+        showError(error, `${label} failed`);
+        confirm.disabled = false;
+      }
+    };
+    actions.append(cancel, confirm);
+    modal.append(actions);
+  });
+}
+
+function updateCharacterCounter() {
+  const input = $("message-input");
+  const counter = $("message-character-counter");
+  if (!input || !counter) return;
+  const length = input.value.length;
+  counter.textContent = `${length.toLocaleString()} / 4,000`;
+  counter.classList.toggle("near-limit", length >= 3600 && length < 4000);
+  counter.classList.toggle("at-limit", length >= 4000);
+}
+
+function targetLabel(target) {
+  if (target.kind === "channel") return `#${activeChannel?.name || "channel"}`;
+  return activeConversation?.type === "group"
+    ? activeConversation.name
+    : selectedPeer?.displayName || selectedPeer?.username || "Direct message";
+}
+
+function initialAmbientVolume() {
+  try {
+    return normalizeAmbientVolume(localStorage.getItem("orbit-ambient-volume"));
+  } catch {
+    return 0.15;
+  }
+}
+
+function saveAmbientVolume(value) {
+  ambientVolume = normalizeAmbientVolume(value);
+  try {
+    localStorage.setItem("orbit-ambient-volume", String(ambientVolume));
+  } catch (error) {
+    console.warn("Could not save ambient sound volume:", error);
+  }
+  ambientAudio?.setVolume(ambientVolume);
 }
 
 function toast(message, type = "info") {
@@ -183,6 +470,7 @@ function closePopovers() {
   $("status-popover").classList.add("hidden");
   $("emoji-popover").classList.add("hidden");
   $("pins-popover").classList.add("hidden");
+  $("saved-messages-popover").classList.add("hidden");
 }
 
 function setMobileNav(open) {
@@ -210,14 +498,17 @@ function openModal(title, description, contentBuilder) {
   }
   backdrop.append(modal);
   $("modal-root").replaceChildren(backdrop);
-  const close = () => $("modal-root").replaceChildren();
+  let onKey;
+  const close = () => {
+    if (onKey) document.removeEventListener("keydown", onKey);
+    $("modal-root").replaceChildren();
+  };
   backdrop.addEventListener("click", event => {
     if (event.target === backdrop) close();
   });
-  const onKey = event => {
+  onKey = event => {
     if (event.key === "Escape") {
       close();
-      document.removeEventListener("keydown", onKey);
     }
   };
   document.addEventListener("keydown", onKey);
@@ -264,10 +555,11 @@ function renderServerRail() {
   const list = $("server-list");
   list.replaceChildren();
   servers.forEach(server => {
+    const memberCount = server.memberIds?.length || 0;
     const btn = document.createElement("button");
     btn.className = `rail-item${viewMode === "server" && activeServer?.id === server.id ? " active" : ""}`;
-    btn.dataset.tooltip = server.name;
-    btn.setAttribute("aria-label", server.name);
+    btn.dataset.tooltip = `${server.name} · ${memberCount} ${memberCount === 1 ? "member" : "members"}`;
+    btn.setAttribute("aria-label", `${server.name}, ${memberCount} ${memberCount === 1 ? "member" : "members"}`);
 
     const pill = document.createElement("span");
     pill.className = "rail-pill";
@@ -293,6 +585,38 @@ function renderServerRail() {
   });
 }
 
+function addServerColorPresets(container, input) {
+  const group = document.createElement("div");
+  group.className = "server-color-presets";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Server icon color presets");
+  SERVER_COLOR_PRESETS.forEach(color => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "server-color-swatch";
+    button.style.backgroundColor = color;
+    button.dataset.color = color;
+    button.setAttribute("aria-label", `Use ${color} server color`);
+    button.setAttribute("aria-pressed", String(input.value.toLowerCase() === color));
+    button.addEventListener("click", () => {
+      input.value = color;
+      group.querySelectorAll(".server-color-swatch").forEach(swatch =>
+        swatch.setAttribute("aria-pressed", String(swatch === button))
+      );
+    });
+    group.append(button);
+  });
+  input.addEventListener("input", () => {
+    group.querySelectorAll(".server-color-swatch").forEach(swatch =>
+      swatch.setAttribute(
+        "aria-pressed",
+        String(swatch.dataset.color === input.value.toLowerCase())
+      )
+    );
+  });
+  container.append(group);
+}
+
 // ===== Rendering: Conversations (DMs & Group DMs) =====
 function renderConversationList() {
   const list = $("conversation-list");
@@ -302,7 +626,15 @@ function renderConversationList() {
     return;
   }
 
-  conversations.forEach(conv => {
+  const orderedConversations = [...conversations].sort((a, b) => {
+    const peerA = a.type === "group" ? "" : a.participantIds.find(id => id !== currentUser.uid);
+    const peerB = b.type === "group" ? "" : b.participantIds.find(id => id !== currentUser.uid);
+    const favoriteA = peerA && privatePreferences.favoriteUsers.includes(peerA) ? 1 : 0;
+    const favoriteB = peerB && privatePreferences.favoriteUsers.includes(peerB) ? 1 : 0;
+    return favoriteB - favoriteA;
+  });
+
+  orderedConversations.forEach(conv => {
     const isGroup = conv.type === "group";
     const peerId = !isGroup ? conv.participantIds.find(id => id !== currentUser.uid) : null;
     const person = peerId ? usersCache.get(peerId) : null;
@@ -310,7 +642,9 @@ function renderConversationList() {
     const unread = conv.unreadCounts?.[currentUser.uid] || 0;
 
     const btn = document.createElement("button");
+    const muted = privatePreferences.mutedConversations.includes(conv.id);
     btn.className = `dm-item${viewMode === "dm" && activeConversation?.id === conv.id ? " active" : ""}${unread > 0 ? " unread" : ""}`;
+    if (muted) btn.title = "Notifications muted";
 
     const wrap = document.createElement("div");
     wrap.className = "avatar-status-wrap";
@@ -318,6 +652,7 @@ function renderConversationList() {
     img.className = "avatar sm";
     img.src = isGroup ? fallbackAvatar(conv.name || "G", "#5865f2") : avatar(person);
     img.alt = "";
+    if (!isGroup && peerId) img.dataset.profileUid = peerId;
     wrap.append(img);
     if (!isGroup) {
       const dot = document.createElement("span");
@@ -338,6 +673,16 @@ function renderConversationList() {
 
     btn.append(wrap, copy);
     if (unread > 0) {
+      if (
+        profile?.username &&
+        (conv.lastMessage || "").toLowerCase().includes(`@${profile.username}`.toLowerCase())
+      ) {
+        const mention = document.createElement("span");
+        mention.className = "mention-badge";
+        mention.textContent = "@";
+        mention.setAttribute("aria-label", "Mention");
+        btn.append(mention);
+      }
       const pill = document.createElement("span");
       pill.className = "unread-pill";
       pill.textContent = unread > 99 ? "99+" : String(unread);
@@ -358,11 +703,14 @@ function renderChannels() {
   textList.replaceChildren();
   voiceList.replaceChildren();
 
-  const canManage = isServerMod(activeServer);
-  $("add-text-channel-btn").classList.toggle("hidden", !canManage);
-  $("add-voice-channel-btn").classList.toggle("hidden", !canManage);
-  $("menu-create-channel-btn").classList.toggle("hidden", !canManage);
-  $("menu-server-settings-btn").classList.toggle("hidden", !canManage);
+  const canManageChannels = hasServerPermission("manageChannels", activeServer);
+  const canManageServer = hasServerPermission("manageServer", activeServer);
+  $("add-text-channel-btn").classList.toggle("hidden", !canManageChannels);
+  $("add-voice-channel-btn").classList.toggle("hidden", !canManageChannels);
+  $("menu-create-channel-btn").classList.toggle("hidden", !canManageChannels);
+  $("menu-server-settings-btn").classList.toggle("hidden", !canManageServer);
+  $("menu-manage-roles-btn").classList.toggle("hidden", activeServer?.ownerId !== currentUser?.uid);
+  $("menu-invite-btn").classList.toggle("hidden", !activeServer?.memberIds?.includes(currentUser?.uid));
   $("menu-leave-server-btn").classList.toggle("hidden", activeServer?.ownerId === currentUser?.uid);
   $("menu-delete-server-btn").classList.toggle("hidden", activeServer?.ownerId !== currentUser?.uid);
 
@@ -371,10 +719,23 @@ function renderChannels() {
   const voiceSvg =
     '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
 
-  channels.forEach(ch => {
+  const orderedChannels = [...channels].sort((a, b) => {
+    const favoriteA = isFavoriteChannel(activeServer?.id, a.id) ? 1 : 0;
+    const favoriteB = isFavoriteChannel(activeServer?.id, b.id) ? 1 : 0;
+    if (favoriteA !== favoriteB) return favoriteB - favoriteA;
+    if (devicePreferences.channelSort === "name") return a.name.localeCompare(b.name);
+    return (a.position || 0) - (b.position || 0);
+  });
+
+  orderedChannels.forEach(ch => {
     const isVoice = ch.type === "voice";
+    const shell = document.createElement("div");
+    shell.className = "channel-item-shell";
     const row = document.createElement("button");
+    row.type = "button";
     row.className = `channel-item${viewMode === "server" && activeChannel?.id === ch.id ? " active" : ""}`;
+    row.title = ch.topic || ch.name;
+    row.setAttribute("aria-label", ch.topic ? `${ch.name}: ${ch.topic}` : ch.name);
 
     const icon = document.createElement("span");
     icon.className = "ch-icon";
@@ -385,21 +746,54 @@ function renderChannels() {
     name.textContent = ch.name;
 
     row.append(icon, name);
+    const channelPreferenceKey = `channel:${activeServer.id}:${ch.id}`;
+    const channelUnread =
+      ch.lastSenderId !== currentUser?.uid &&
+      (ch.lastMessageAt?.toMillis?.() || 0) >
+        (privatePreferences.channelReadTimes[channelPreferenceKey] || 0);
+    if (
+      ch.type === "text" &&
+      channelUnread &&
+      profile?.username &&
+      (ch.lastMessage || "").toLowerCase().includes(`@${profile.username}`.toLowerCase())
+    ) {
+      const mention = document.createElement("span");
+      mention.className = "mention-badge";
+      mention.textContent = "@";
+      mention.setAttribute("aria-label", "Mention in latest channel message");
+      row.append(mention);
+    }
 
-    if (canManage) {
-      const actions = document.createElement("span");
-      actions.className = "ch-actions";
+    const favoriteButton = document.createElement("button");
+    favoriteButton.type = "button";
+    const favorite = isFavoriteChannel(activeServer.id, ch.id);
+    favoriteButton.className = `channel-favorite-btn${favorite ? " active" : ""}`;
+    favoriteButton.textContent = favorite ? "★" : "☆";
+    favoriteButton.title = favorite ? "Remove from favorites" : "Add to favorites";
+    favoriteButton.setAttribute("aria-label", favoriteButton.title);
+    favoriteButton.addEventListener("click", event => {
+      event.stopPropagation();
+      const next = togglePrivateId(
+        privatePreferences.favoriteChannels,
+        `${activeServer.id}:${ch.id}`
+      );
+      savePrivatePreferences({ ...privatePreferences, favoriteChannels: next });
+    });
+
+    if (canManageChannels) {
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "ch-action-btn";
       editBtn.title = "Edit Channel";
+      editBtn.setAttribute("aria-label", `Edit ${ch.name}`);
       editBtn.textContent = "⚙";
       editBtn.addEventListener("click", e => {
         e.stopPropagation();
         openEditChannelModal(ch);
       });
-      actions.append(editBtn);
-      row.append(actions);
+      shell.append(row, favoriteButton, editBtn);
+    } else {
+      shell.append(row, favoriteButton);
     }
 
     row.addEventListener("click", () => {
@@ -412,7 +806,7 @@ function renderChannels() {
     });
 
     if (isVoice) {
-      voiceList.append(row);
+      voiceList.append(shell);
       const occupants = Object.entries(ch.activeVoiceUsers || {});
       if (occupants.length) {
         const occWrap = document.createElement("div");
@@ -424,9 +818,11 @@ function renderChannels() {
           img.className = "avatar";
           img.src = info.photoURL || fallbackAvatar(info.displayName || "U");
           img.alt = "";
+          img.dataset.profileUid = uid;
+          img.tabIndex = 0;
           const label = document.createElement("span");
           label.className = "voice-occupant-name";
-          label.textContent = info.displayName || "User";
+          label.textContent = serverMemberName(uid, info.displayName);
           item.append(img, label);
           if (info.muted) {
             const muteTag = document.createElement("span");
@@ -439,7 +835,7 @@ function renderChannels() {
         voiceList.append(occWrap);
       }
     } else {
-      textList.append(row);
+      textList.append(shell);
     }
   });
 
@@ -477,23 +873,31 @@ async function renderMemberList() {
     owner: [],
     admin: [],
     online: [],
-    offline: []
+    offline: [],
+    custom: new Map()
   };
 
   const ownerId = viewMode === "server" ? activeServer.ownerId : activeConversation.ownerId;
   const roles = viewMode === "server" ? activeServer.roles || {} : {};
+  const roleDefinitions = viewMode === "server" ? serverRolesCache.get(activeServer.id) || [] : [];
 
   members.forEach(m => {
     const status = effectiveStatus(m);
     const role = m.uid === ownerId ? "owner" : roles[m.uid] || "member";
+    const roleDefinition = roleDefinitions.find(item => item.id === role);
     m._role = role;
+    m._roleDefinition = roleDefinition;
     m._status = status;
+    m._nickname = viewMode === "server" ? activeServer.nicknames?.[m.uid] || "" : "";
     if (status === "offline") {
       buckets.offline.push(m);
     } else if (role === "owner") {
       buckets.owner.push(m);
     } else if (role === "admin") {
       buckets.admin.push(m);
+    } else if (roleDefinition) {
+      if (!buckets.custom.has(role)) buckets.custom.set(role, []);
+      buckets.custom.get(role).push(m);
     } else {
       buckets.online.push(m);
     }
@@ -502,13 +906,17 @@ async function renderMemberList() {
   const sections = [
     ["Owner", buckets.owner],
     ["Admins", buckets.admin],
+    ...roleDefinitions.map(role => [role.name, buckets.custom.get(role.id) || []]),
     ["Online", buckets.online],
     ["Offline", buckets.offline]
   ];
 
   sections.forEach(([label, items]) => {
     if (!items.length) return;
-    items.sort((a, b) => (a.displayName || "").localeCompare(b.displayName || ""));
+    items.sort((a, b) =>
+      (a._nickname || a.displayName || a.username || "")
+        .localeCompare(b._nickname || b.displayName || b.username || "")
+    );
     const header = document.createElement("div");
     header.className = "member-group-title";
     header.textContent = `${label} — ${items.length}`;
@@ -517,6 +925,7 @@ async function renderMemberList() {
     items.forEach(member => {
       const row = document.createElement("button");
       row.className = `member-row${member._status === "offline" ? " offline" : ""}`;
+      row.dataset.profileUid = member.uid;
 
       const wrap = document.createElement("div");
       wrap.className = "avatar-status-wrap";
@@ -524,6 +933,8 @@ async function renderMemberList() {
       img.className = "avatar sm";
       img.src = avatar(member);
       img.alt = "";
+      img.dataset.profileUid = member.uid;
+      img.tabIndex = 0;
       const dot = document.createElement("span");
       dot.className = `status-dot ${member._status}`;
       wrap.append(img, dot);
@@ -533,7 +944,11 @@ async function renderMemberList() {
       const nameEl = document.createElement("strong");
       if (member._role === "owner") nameEl.className = "role-owner";
       else if (member._role === "admin") nameEl.className = "role-admin";
-      nameEl.textContent = member.displayName || member.username;
+      if (member._roleDefinition) nameEl.style.color = member._roleDefinition.color;
+      nameEl.textContent = `${member.statusEmoji ? `${member.statusEmoji} ` : ""}${member._nickname || member.displayName || member.username}`;
+      row.title = member.lastSeen?.toDate
+        ? `Last seen ${member.lastSeen.toDate().toLocaleString()}`
+        : statusLabel(member._status);
       if (member._role === "owner") {
         const crown = document.createElement("span");
         crown.className = "crown-tag";
@@ -543,7 +958,9 @@ async function renderMemberList() {
       }
 
       const sub = document.createElement("small");
-      sub.textContent = member.statusText || `@${member.username}`;
+      sub.textContent = member._nickname
+        ? `${member.displayName || member.username} · @${member.username}`
+        : member.statusText || `@${member.username}`;
       meta.append(nameEl, sub);
 
       row.append(wrap, meta);
@@ -576,14 +993,18 @@ async function renderMemberList() {
       const leaveBtn = document.createElement("button");
       leaveBtn.className = "btn btn-danger";
       leaveBtn.textContent = "Leave Group";
-      leaveBtn.addEventListener("click", async () => {
-        try {
-          await leaveGroup(activeConversation, currentUser.uid);
+      leaveBtn.addEventListener("click", () => {
+        const conversation = activeConversation;
+        confirmAction(
+          "Leave group?",
+          "You will stop receiving messages from this group unless someone adds you again.",
+          "Leave Group",
+          async () => {
+          await leaveGroup(conversation, currentUser.uid);
           toast("You left the group.");
           openHome();
-        } catch (err) {
-          showError(err, "Could not leave group");
-        }
+          }
+        );
       });
       actionsWrap.append(leaveBtn);
     }
@@ -592,11 +1013,445 @@ async function renderMemberList() {
   }
 }
 
+function renderMessageSkeletons() {
+  const container = $("messages");
+  container.replaceChildren();
+  for (let index = 0; index < 4; index++) {
+    const row = document.createElement("div");
+    row.className = "message-skeleton";
+    const avatarSkeleton = document.createElement("span");
+    avatarSkeleton.className = "message-skeleton-avatar";
+    const copy = document.createElement("div");
+    copy.className = "message-skeleton-copy";
+    const first = document.createElement("span");
+    first.className = "message-skeleton-line short";
+    const second = document.createElement("span");
+    second.className = "message-skeleton-line";
+    copy.append(first, second);
+    row.append(avatarSkeleton, copy);
+    container.append(row);
+  }
+}
+
+function updateJumpToLatestButton() {
+  const button = $("jump-to-latest-btn");
+  const count = $("unread-message-count");
+  const messages = $("messages");
+  const awayFromLatest =
+    messages.scrollHeight - messages.scrollTop - messages.clientHeight > 120;
+  const show = messageUnreadCount > 0 || awayFromLatest;
+  button.classList.toggle("hidden", !show);
+  count.classList.toggle("hidden", messageUnreadCount === 0);
+  count.textContent = messageUnreadCount > 99 ? "99+" : String(messageUnreadCount);
+}
+
+function persistReadMarker(target, message) {
+  if (!target || !message) return;
+  const key = targetPreferenceKey(target);
+  const next = {
+    ...privatePreferences,
+    readMarkers: { ...privatePreferences.readMarkers, [key]: message.id }
+  };
+  if (target.kind === "channel") {
+    next.channelReadTimes = {
+      ...privatePreferences.channelReadTimes,
+      [key]: message.createdAt?.toMillis?.() || Date.now()
+    };
+  }
+  savePrivatePreferences(next);
+}
+
+function markCurrentMessagesRead() {
+  const target = currentTarget();
+  const latest = currentMessages[currentMessages.length - 1];
+  if (!target || !latest) return;
+  persistReadMarker(target, latest);
+  messageUnreadCount = 0;
+  newMessageDividerId = null;
+  if (target.kind === "dm") {
+    markConversationRead(target.id, currentUser.uid).catch(() => {});
+  } else {
+    renderChannels();
+  }
+  updateJumpToLatestButton();
+}
+
+function toggleMessageBookmark(message) {
+  const target = currentTarget();
+  if (!target) return;
+  const existing = privateEntries.find(item =>
+    isPrivateBookmarkForTarget(item, target, message.id)
+  );
+  setPrivateBookmark(currentUser.uid, target, message.id, {
+    serverName: activeServer?.name || "",
+    channelName: activeChannel?.name || "",
+    conversationName: activeConversation?.type === "group"
+      ? activeConversation.name
+      : selectedPeer?.displayName || selectedPeer?.username || ""
+  }, !existing).then(() => {
+    toast(existing ? "Message removed from saved messages." : "Message saved.", "success");
+    renderSavedMessages();
+  }).catch(error => {
+    showError(error, "Could not save bookmark securely");
+  });
+}
+
+function isMessageBookmarked(target, messageId) {
+  return !!target && privateEntries.some(item =>
+    isPrivateBookmarkForTarget(item, target, messageId)
+  );
+}
+
+async function renderSavedMessages() {
+  const list = $("saved-messages-list");
+  if (!list) return;
+  const generation = ++savedMessagesRenderGeneration;
+  list.replaceChildren();
+  const items = privateEntries
+    .filter(item => item.kind === "bookmark")
+    .sort((a, b) => (b.savedAt?.toMillis?.() || 0) - (a.savedAt?.toMillis?.() || 0));
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "sidebar-empty";
+    empty.textContent = "Saved messages will appear here.";
+    list.append(empty);
+    return;
+  }
+  const entries = await Promise.all(items.map(async item => {
+    const target = item.targetKind === "channel"
+      ? { kind: "channel", serverId: item.serverId, id: item.targetId }
+      : { kind: "dm", id: item.targetId };
+    try {
+      return { item, target, message: await getMessage(target, item.messageId) };
+    } catch (error) {
+      console.warn("Could not fetch bookmarked message:", error);
+      return { item, target, unavailable: true };
+    }
+  }));
+  if (generation !== savedMessagesRenderGeneration) return;
+  entries.forEach(({ item, target, message, unavailable }) => {
+    const card = document.createElement("div");
+    card.className = "pin-card saved-message-card";
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    const head = document.createElement("div");
+    head.className = "pin-card-head";
+    const location = document.createElement("strong");
+    location.textContent = item.targetKind === "channel"
+      ? `${item.serverName} · #${item.channelName}`
+      : item.conversationName || "Direct message";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "reply-cancel";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", async event => {
+      event.stopPropagation();
+      remove.disabled = true;
+      try {
+        await deletePrivateDataEntry(currentUser.uid, item.id);
+        toast("Saved message removed.", "success");
+        renderSavedMessages();
+      } catch (error) {
+        showError(error, "Could not remove saved message");
+        remove.disabled = false;
+      }
+    });
+    head.append(location, remove);
+    const content = document.createElement("div");
+    content.className = "msg-text";
+    if (message) {
+      const author = document.createElement("small");
+      author.textContent = message.senderDisplayName || message.senderUsername || "User";
+      content.append(renderMarkdown(message.text || (message.imageURL ? "Image attachment" : "")));
+      card.append(head, author, content);
+    } else {
+      content.textContent = unavailable
+        ? "Message preview is unavailable while offline. Reconnect to load it."
+        : "This message is no longer available.";
+      card.append(head, content);
+    }
+    const open = () => message && navigateToSavedMessage(item);
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        if (message) open();
+      }
+    });
+    list.append(card);
+  });
+}
+
+function navigateToSavedMessage(item) {
+  $("saved-messages-popover").classList.add("hidden");
+  if (item.targetKind === "channel") {
+    const server = servers.find(entry => entry.id === item.serverId);
+    if (!server) {
+      toast("That server is no longer available.", "error");
+      return;
+    }
+    pendingChannelId = item.targetId;
+    jumpToMessageId = item.messageId;
+    openServer(server);
+  } else {
+    const conversation = conversations.find(entry => entry.id === item.targetId);
+    if (!conversation) {
+      toast("That conversation is no longer available.", "error");
+      return;
+    }
+    jumpToMessageId = item.messageId;
+    openConversation(conversation);
+  }
+}
+
+function openMessageContextMenu(event, message, linkUrl = "") {
+  event.preventDefault();
+  closeMessageContextMenu();
+  const menu = document.createElement("div");
+  menu.className = "message-context-menu";
+  menu.setAttribute("role", "menu");
+  const actions = [];
+  actions.push([
+    "Copy message link",
+    () => copyText(createMessagePermalink(location.href, currentTarget(), message.id), "Message link copied.")
+  ]);
+  if (linkUrl) actions.push(["Copy linked URL", () => copyText(linkUrl, "Link copied.")]);
+  actions.push(["Copy message", () => copyText(message.text || message.imageURL || "", "Message copied.")]);
+  actions.push([
+    isMessageBookmarked(currentTarget(), message.id) ? "Remove saved message" : "Save message",
+    () => toggleMessageBookmark(message)
+  ]);
+  actions.push(["Reply", () => {
+    replyToMessage = message;
+    renderReplyBanner();
+    $("message-input").focus();
+  }]);
+  if (message.senderId === currentUser.uid) {
+    actions.push(["Edit", () => {
+      editingMessageId = message.id;
+      renderMessages();
+    }]);
+  }
+  const canDelete = message.senderId === currentUser.uid ||
+    (viewMode === "server" && hasServerPermission("manageMessages", activeServer));
+  if (canDelete) {
+    actions.push(["Delete", () => deleteMessageWithConfirmation(message), true]);
+  }
+  actions.forEach(([label, action, danger]) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.setAttribute("role", "menuitem");
+    if (danger) item.classList.add("danger");
+    item.textContent = label;
+    item.addEventListener("click", async () => {
+      closeMessageContextMenu();
+      try {
+        await action();
+      } catch (error) {
+        showError(error, "Message action failed");
+      }
+    });
+    menu.append(item);
+  });
+  document.body.append(menu);
+  const left = Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 8);
+  const top = Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 8);
+  menu.style.left = `${Math.max(8, left)}px`;
+  menu.style.top = `${Math.max(8, top)}px`;
+  menu.querySelector("button")?.focus();
+  messagesContextMenu = menu;
+}
+
+function closeMessageContextMenu() {
+  messagesContextMenu?.remove();
+  messagesContextMenu = null;
+}
+
+function deleteMessageWithConfirmation(message) {
+  const target = currentTarget();
+  if (!target) return;
+  confirmAction("Delete message?", "This message will be removed for everyone in this conversation.", "Delete Message", async () => {
+    await deleteMessage(target, message.id);
+  });
+}
+
+function notifyIncomingMessage(message, target) {
+  const key = targetPreferenceKey(target);
+  if (
+    target.kind === "dm" &&
+    privatePreferences.mutedConversations.includes(target.id)
+  ) return;
+  if (target.kind === "channel" && privatePreferences.notificationChannels[key] === false) return;
+  if (devicePreferences.notifications.respectDnd && profile?.status === "dnd") return;
+  const isMention = (message.text || "").toLowerCase().includes(`@${profile?.username || ""}`.toLowerCase());
+  if (devicePreferences.notifications.mentionsOnly && !isMention) return;
+  if (devicePreferences.notifications.desktop && "Notification" in window &&
+      Notification.permission === "granted" && document.hidden) {
+    const notification = new Notification(
+      message.senderDisplayName || message.senderUsername || "New message",
+      { body: String(message.text || "Shared an image").slice(0, 160), tag: key }
+    );
+    notification.onclick = () => {
+      window.focus();
+      notification.close();
+      if (target.kind === "dm") {
+        const conversation = conversations.find(item => item.id === target.id);
+        if (conversation) openConversation(conversation);
+      } else {
+        const server = servers.find(item => item.id === target.serverId);
+        const channel = channels.find(item => item.id === target.id);
+        if (server && activeServer?.id === server.id && channel) {
+          selectTextChannel(channel);
+        } else if (server) {
+          pendingChannelId = target.id;
+          openServer(server);
+        }
+      }
+    };
+  }
+  if (devicePreferences.notifications.sound) playNotificationSound();
+}
+
+function onPrivateDataSnapshot(entries) {
+  privateEntries = entries.filter(entry => entry.kind !== "preferences");
+  const remoteDraftKeys = new Set();
+  const draftEntries = new Map(privateEntries
+    .filter(entry => entry.kind === "draft")
+    .map(entry => [
+      targetPreferenceKey(entry.targetKind === "channel"
+        ? { kind: "channel", serverId: entry.serverId, id: entry.targetId }
+        : { kind: "dm", id: entry.targetId }),
+      { text: entry.text || "", imageURL: entry.imageURL || "" }
+    ]));
+  draftEntries.forEach((draft, key) => {
+    remoteDraftKeys.add(key);
+    if (!pendingDraftWrites.has(key)) draftCache.set(key, draft);
+  });
+  [...draftCache.keys()].forEach(key => {
+    if (!remoteDraftKeys.has(key) && !pendingDraftWrites.has(key)) draftCache.delete(key);
+  });
+  const preferenceEntry = entries.find(entry => entry.id === "preferences");
+  if (!privatePreferencesDirty) {
+    let remotePreferences = preferenceEntry
+      ? readPrivatePreferencesEntry(preferenceEntry)
+      : normalizePrivatePreferences(DEFAULT_PRIVATE_PREFERENCES);
+    pendingPrivatePreferencePatches.forEach(({ previous, next }) => {
+      Object.keys(next).forEach(key => {
+        if (JSON.stringify(previous[key]) !== JSON.stringify(next[key])) {
+          remotePreferences = { ...remotePreferences, [key]: next[key] };
+        }
+      });
+    });
+    if (pendingPrivatePreferencePatches.length) {
+      privatePreferencesDirty = true;
+      pendingPrivatePreferencePatches = [];
+    }
+    privatePreferences = normalizePrivatePreferences(remotePreferences);
+  }
+  privateDataLoaded = true;
+  if (privatePreferencesDirty) savePrivatePreferences(privatePreferences, true);
+  if (!$("saved-messages-popover").classList.contains("hidden")) renderSavedMessages();
+  renderChannels();
+  renderConversationList();
+}
+
+async function showProfileHoverCard(uid, anchor) {
+  const [person] = await getUsersByIds([uid], usersCache);
+  if (!person || !anchor.isConnected || profileHoverAnchor !== anchor) return;
+  profileHoverCard?.remove();
+  const card = document.createElement("div");
+  card.className = "profile-hover-card";
+  card.tabIndex = 0;
+  card.setAttribute("role", "button");
+  card.setAttribute("aria-label", `Open ${person.displayName || person.username}'s profile`);
+  card.style.borderLeftColor = person.accentColor || "var(--brand)";
+  const name = document.createElement("strong");
+  name.textContent = `${person.statusEmoji ? `${person.statusEmoji} ` : ""}${person.displayName || person.username}`;
+  const handle = document.createElement("small");
+  handle.textContent = `@${person.username} · ${statusLabel(effectiveStatus(person))}`;
+  card.append(name, handle);
+  if (person.statusText) {
+    const status = document.createElement("span");
+    status.textContent = person.statusText;
+    card.append(status);
+  }
+  const mutualServers = servers.filter(server =>
+    server.memberIds?.includes(currentUser.uid) && server.memberIds.includes(uid)
+  );
+  if (mutualServers.length) {
+    const mutual = document.createElement("small");
+    const names = mutualServers.slice(0, 2).map(server => server.name.slice(0, 40));
+    const additional = mutualServers.length - names.length;
+    mutual.className = "profile-mutual-servers";
+    mutual.textContent = `Mutual servers: ${names.join(", ")}${additional ? ` +${additional} more` : ""}`;
+    card.append(mutual);
+  }
+  document.body.append(card);
+  const rect = anchor.getBoundingClientRect();
+  card.style.left = `${Math.max(8, Math.min(window.innerWidth - card.offsetWidth - 8, rect.right + 4))}px`;
+  card.style.top = `${Math.max(8, Math.min(window.innerHeight - card.offsetHeight - 8, rect.top))}px`;
+  card.addEventListener("pointerenter", () => clearTimeout(profileHoverTimer));
+  card.addEventListener("pointerleave", event => {
+    const next = event.relatedTarget?.closest?.("[data-profile-uid]");
+    if (next?.dataset.profileUid === person.uid) {
+      profileHoverAnchor = next;
+      clearTimeout(profileHoverTimer);
+      return;
+    }
+    scheduleProfileCardDismiss();
+  });
+  card.addEventListener("click", () => openUserProfileCard(person));
+  card.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openUserProfileCard(person);
+    }
+  });
+  profileHoverCard = card;
+}
+
+function scheduleProfileCardDismiss() {
+  clearTimeout(profileHoverTimer);
+  profileHoverTimer = setTimeout(() => {
+    profileHoverCard?.remove();
+    profileHoverCard = null;
+    profileHoverAnchor = null;
+  }, 220);
+}
+
+function updateConnectivityIndicator() {
+  const indicator = $("connection-status");
+  const offline = navigator.onLine === false;
+  indicator.classList.toggle("hidden", !offline);
+  indicator.textContent = offline ? "Offline — reconnecting" : "";
+}
+
+function playNotificationSound() {
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+  try {
+    const context = new AudioContextClass();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.frequency.value = 660;
+    gain.gain.setValueAtTime(0.035, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.14);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.14);
+    oscillator.onended = () => context.close();
+  } catch (error) {
+    console.warn("Could not play notification sound:", error);
+  }
+}
+
 // ===== Rendering: Messages (Discord Grouped Stream) =====
 function renderMessages() {
   const container = $("messages");
   const stickToBottom =
     container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+  const previousScrollTop = container.scrollTop;
 
   container.replaceChildren();
 
@@ -623,7 +1478,9 @@ function renderMessages() {
   const p = document.createElement("p");
   p.textContent =
     viewMode === "server" && activeChannel
-      ? activeChannel.topic || `This is the start of the #${activeChannel.name} channel.`
+      ? activeChannel.id === activeServer?.defaultChannelId && activeServer.welcomeMessage?.trim()
+        ? activeServer.welcomeMessage.trim()
+        : activeChannel.topic || `This is the start of the #${activeChannel.name} channel.`
       : activeConversation?.type === "group"
       ? `This is the beginning of the ${activeConversation.name} group conversation.`
       : `This is the beginning of your direct message history with ${selectedPeer?.displayName || "this user"}.`;
@@ -635,7 +1492,7 @@ function renderMessages() {
     ? currentMessages.filter(
         m =>
           (m.text || "").toLowerCase().includes(q) ||
-          (m.senderDisplayName || "").toLowerCase().includes(q) ||
+          serverMemberName(m.senderId, m.senderDisplayName).toLowerCase().includes(q) ||
           (m.senderUsername || "").toLowerCase().includes(q)
       )
     : currentMessages;
@@ -653,6 +1510,12 @@ function renderMessages() {
   let prevDay = "";
 
   visible.forEach(msg => {
+    if (!q && msg.id === newMessageDividerId) {
+      const divider = document.createElement("div");
+      divider.className = "new-messages-divider";
+      divider.textContent = "New messages";
+      container.append(divider);
+    }
     const dayStr = formatDayDivider(msg.createdAt);
     if (dayStr !== prevDay) {
       const divider = document.createElement("div");
@@ -674,6 +1537,7 @@ function renderMessages() {
     const row = document.createElement("div");
     row.className = `msg-row${isGrouped ? " grouped" : ""}${msg.pinned ? " pinned-highlight" : ""}`;
     row.dataset.id = msg.id;
+    row.id = `message-${msg.id}`;
 
     const gutter = document.createElement("div");
     gutter.className = "msg-gutter";
@@ -681,6 +1545,9 @@ function renderMessages() {
       const t = document.createElement("span");
       t.className = "msg-compact-time";
       t.textContent = formatTime(msg.createdAt);
+      t.title = msg.createdAt?.toDate
+        ? msg.createdAt.toDate().toLocaleString()
+        : "Message time unavailable";
       gutter.append(t);
     } else {
       const img = document.createElement("img");
@@ -688,6 +1555,9 @@ function renderMessages() {
       const cached = usersCache.get(msg.senderId);
       img.src = msg.senderPhotoURL || avatar(cached || { displayName: msg.senderDisplayName });
       img.alt = "";
+      img.dataset.profileUid = msg.senderId;
+      img.tabIndex = 0;
+      img.title = msg.senderDisplayName || msg.senderUsername || "View profile";
       img.addEventListener("click", async () => {
         const list = await getUsersByIds([msg.senderId], usersCache);
         if (list[0]) openUserProfileCard(list[0]);
@@ -715,15 +1585,20 @@ function renderMessages() {
       header.className = "msg-header";
       const author = document.createElement("span");
       author.className = "msg-author";
+      author.dataset.profileUid = msg.senderId;
+      author.tabIndex = 0;
       if (viewMode === "server" && activeServer) {
-        const r =
+        const roleId =
           msg.senderId === activeServer.ownerId
             ? "owner"
             : activeServer.roles?.[msg.senderId] || "member";
-        if (r === "owner") author.classList.add("role-owner");
-        else if (r === "admin") author.classList.add("role-admin");
+        if (roleId === "owner") author.classList.add("role-owner");
+        else if (roleId === "admin") author.classList.add("role-admin");
+        const roleDefinition = (serverRolesCache.get(activeServer.id) || [])
+          .find(role => role.id === roleId);
+        if (roleDefinition) author.style.color = roleDefinition.color;
       }
-      author.textContent = msg.senderDisplayName || msg.senderUsername || "User";
+      author.textContent = serverMemberName(msg.senderId, msg.senderDisplayName || msg.senderUsername);
       author.addEventListener("click", async () => {
         const list = await getUsersByIds([msg.senderId], usersCache);
         if (list[0]) openUserProfileCard(list[0]);
@@ -732,6 +1607,9 @@ function renderMessages() {
       const time = document.createElement("span");
       time.className = "msg-time";
       time.textContent = formatMessageHeaderTime(msg.createdAt);
+      time.title = msg.createdAt?.toDate
+        ? msg.createdAt.toDate().toLocaleString()
+        : "Message time unavailable";
       header.append(author, time);
       bodyCol.append(header);
     }
@@ -774,18 +1652,36 @@ function renderMessages() {
           const ed = document.createElement("span");
           ed.className = "msg-edited";
           ed.textContent = "(edited)";
+          ed.title = msg.editedAt?.toDate
+            ? `Edited ${msg.editedAt.toDate().toLocaleString()}`
+            : "Edited";
           textEl.append(ed);
         }
         bodyCol.append(textEl);
       }
       if (msg.imageURL && /^https?:\/\//i.test(msg.imageURL)) {
+        const preview = document.createElement("div");
+        preview.className = "msg-image-preview";
         const img = document.createElement("img");
         img.className = "msg-image";
         img.src = msg.imageURL;
         img.alt = "Attached image";
         img.loading = "lazy";
         img.addEventListener("click", () => window.open(msg.imageURL, "_blank", "noopener,noreferrer"));
-        bodyCol.append(img);
+        img.addEventListener("error", () => {
+          img.remove();
+          const unavailable = document.createElement("span");
+          unavailable.className = "msg-image-fallback";
+          unavailable.textContent = "Image preview unavailable";
+          preview.prepend(unavailable);
+        }, { once: true });
+        const link = document.createElement("a");
+        link.href = msg.imageURL;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = msg.imageURL;
+        preview.append(img, link);
+        bodyCol.append(preview);
       }
     }
 
@@ -831,7 +1727,7 @@ function renderMessages() {
       return b;
     };
 
-    actions.append(
+    const messageActions = [
       mkBtn("😊", "Add Reaction", e => {
         e.stopPropagation();
         openEmojiPopover(e.currentTarget, { mode: "reaction", messageId: msg.id });
@@ -841,21 +1737,36 @@ function renderMessages() {
         renderReplyBanner();
         $("message-input").focus();
       }),
-      mkBtn(msg.pinned ? "📍" : "📌", msg.pinned ? "Unpin Message" : "Pin Message", async () => {
-        const target = activeTarget();
-        if (!target) return;
-        try {
-          await togglePinMessage(target, msg.id, !msg.pinned);
-          toast(msg.pinned ? "Message unpinned." : "Message pinned.");
-        } catch (err) {
-          showError(err, "Could not update pin");
-        }
-      })
-    );
+      mkBtn("⧉", "Copy Message", () => {
+        copyText(msg.text || msg.imageURL || "", "Message copied.")
+          .catch(error => showError(error, "Could not copy message"));
+      }),
+      mkBtn(
+        isMessageBookmarked(currentTarget(), msg.id) ? "★" : "☆",
+        "Save Message",
+        () => toggleMessageBookmark(msg)
+      )
+    ];
+
+    if (viewMode !== "server" || hasServerPermission("manageMessages", activeServer)) {
+      messageActions.push(
+        mkBtn(msg.pinned ? "📍" : "📌", msg.pinned ? "Unpin Message" : "Pin Message", async () => {
+          const target = activeTarget();
+          if (!target) return;
+          try {
+            await togglePinMessage(target, msg.id, !msg.pinned);
+            toast(msg.pinned ? "Message unpinned." : "Message pinned.");
+          } catch (err) {
+            showError(err, "Could not update pin");
+          }
+        })
+      );
+    }
+    actions.append(...messageActions);
 
     const canEdit = msg.senderId === currentUser.uid;
     const canDelete =
-      canEdit || (viewMode === "server" && isServerMod(activeServer));
+      canEdit || (viewMode === "server" && hasServerPermission("manageMessages", activeServer));
 
     if (canEdit) {
       actions.append(
@@ -871,13 +1782,7 @@ function renderMessages() {
           "🗑",
           "Delete Message",
           async () => {
-            const target = activeTarget();
-            if (!target) return;
-            try {
-              await deleteMessage(target, msg.id);
-            } catch (err) {
-              showError(err, "Could not delete message");
-            }
+            deleteMessageWithConfirmation(msg);
           },
           true
         )
@@ -885,13 +1790,45 @@ function renderMessages() {
     }
 
     row.append(gutter, bodyCol, actions);
+    row.addEventListener("contextmenu", event => {
+      const link = event.target.closest("a.md-link");
+      openMessageContextMenu(event, msg, link?.href || "");
+    });
     container.append(row);
+    if (jumpToMessageId && msg.id === jumpToMessageId) {
+      const targetRow = row;
+      requestAnimationFrame(() => targetRow.scrollIntoView({ block: "center" }));
+      jumpToMessageId = null;
+    }
     prevMsg = msg;
   });
 
-  if (stickToBottom || !q) {
-    container.scrollTop = container.scrollHeight;
+  const renderedTarget = currentTarget();
+  if (
+    failedSend &&
+    renderedTarget &&
+    !q &&
+    targetPreferenceKey(renderedTarget) === failedSend.targetKey
+  ) {
+    const failedRow = document.createElement("div");
+    failedRow.className = "failed-message-row";
+    const copy = document.createElement("span");
+    copy.textContent = "Message failed to send.";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn btn-secondary";
+    retry.textContent = "Retry";
+    retry.addEventListener("click", () => retryFailedSend());
+    failedRow.append(copy, retry);
+    container.append(failedRow);
   }
+
+  if (stickToBottom && !q) {
+    container.scrollTop = container.scrollHeight;
+  } else if (!q) {
+    container.scrollTop = previousScrollTop;
+  }
+  updateJumpToLatestButton();
 }
 
 function renderReplyBanner() {
@@ -912,9 +1849,83 @@ function renderAttachPreview() {
   }
   wrap.classList.remove("hidden");
   $("attach-preview-text").textContent = `Image attached: ${pendingImageURL.slice(0, 64)}`;
+  const existing = wrap.querySelector(".attach-preview-image");
+  existing?.remove();
+  const image = document.createElement("img");
+  image.className = "attach-preview-image";
+  image.src = pendingImageURL;
+  image.alt = "Image preview";
+  image.addEventListener("error", () => image.remove(), { once: true });
+  wrap.prepend(image);
+}
+
+async function retryFailedSend(button = null) {
+  if (!failedSend) return;
+  const attempt = failedSend;
+  if (button) button.disabled = true;
+  try {
+    await sendMessage(
+      attempt.target,
+      { ...profile, uid: currentUser.uid },
+      { ...attempt.payload, messageId: attempt.messageId }
+    );
+    failedSend = null;
+    let draftWarning = false;
+    try {
+      await savePrivateDraft(currentUser.uid, attempt.target, { text: "", imageURL: "" });
+      draftCache.delete(attempt.targetKey);
+      pendingDraftWrites.delete(attempt.targetKey);
+    } catch (storageError) {
+      console.warn("Message sent, but its saved draft could not be cleared:", storageError);
+      draftWarning = true;
+    }
+    const visibleTarget = currentTarget();
+    if (visibleTarget && targetPreferenceKey(visibleTarget) === attempt.targetKey) {
+      const composerMatchesRetry =
+        $("message-input").value === attempt.payload.text &&
+        pendingImageURL === attempt.payload.imageURL;
+      if (composerMatchesRetry) {
+        $("message-input").value = "";
+        $("message-input").style.height = "auto";
+        pendingImageURL = "";
+        replyToMessage = null;
+        renderReplyBanner();
+        renderAttachPreview();
+      }
+      if (!draftWarning) saveDraft(attempt.target);
+      updateCharacterCounter();
+    }
+    toast(
+      draftWarning ? "Message sent, but its saved draft could not be cleared." : "Message sent.",
+      draftWarning ? "error" : "success"
+    );
+    renderMessages();
+  } catch (error) {
+    if (error?.messageId) attempt.messageId = error.messageId;
+    showError(error, "Message retry failed");
+    if (button) button.disabled = false;
+  }
 }
 
 // ===== Navigation & Subscriptions =====
+function openPendingMessagePermalink(kind) {
+  const route = pendingMessagePermalink;
+  if (!route || route.target.kind !== kind) return;
+  pendingMessagePermalink = null;
+  const resolved = resolveMessageRouteTarget(route, { servers, conversations });
+  if (!resolved) {
+    toast("That message link is unavailable or you do not have access.", "error");
+    return;
+  }
+  jumpToMessageId = resolved.messageId;
+  if (kind === "channel") {
+    pendingChannelId = resolved.channelId;
+    openServer(resolved.server);
+    return;
+  }
+  openConversation(resolved.conversation);
+}
+
 function teardownChatListeners() {
   if (messageUnsub) { messageUnsub(); messageUnsub = null; }
   if (pinsUnsub) { pinsUnsub(); pinsUnsub = null; }
@@ -925,20 +1936,77 @@ function teardownChatListeners() {
   editingMessageId = null;
   messageSearchQuery = "";
   $("channel-search-input").value = "";
+  $("clear-search-btn").classList.add("hidden");
   $("typing-bar").textContent = "";
+  messageUnreadCount = 0;
+  newMessageDividerId = null;
   renderReplyBanner();
   renderAttachPreview();
+  updateJumpToLatestButton();
 }
 
 function attachChatListeners(target) {
   teardownChatListeners();
+  messageSnapshotLoaded = false;
+  messageUnreadCount = 0;
+  newMessageDividerId = null;
+  const targetKey = targetPreferenceKey(target);
+  const linkedMessageId = jumpToMessageId;
+  restoreDraft(target);
+  renderMessageSkeletons();
   messageUnsub = subscribeMessages(
     target,
     items => {
+      const messagesElement = $("messages");
+      const wasAtBottom =
+        messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight < 120;
+      const previousIds = new Set(currentMessages.map(message => message.id));
+      const firstSnapshot = !messageSnapshotLoaded;
       currentMessages = items;
+      if (firstSnapshot) {
+        messageSnapshotLoaded = true;
+        const marker = privatePreferences.readMarkers[targetKey];
+        const markerIndex = marker ? items.findIndex(message => message.id === marker) : -1;
+        if (markerIndex >= 0) {
+          const afterMarker = items.slice(markerIndex + 1);
+          const unread = afterMarker.filter(message => message.senderId !== currentUser.uid);
+          messageUnreadCount = unread.length;
+          newMessageDividerId = unread[0]?.id || null;
+          if (target.kind === "channel") persistReadMarker(target, items[markerIndex]);
+        } else if (items.length) {
+          const latest = items[items.length - 1];
+          persistReadMarker(target, latest);
+        }
+      } else {
+        const incoming = items.filter(message =>
+          !previousIds.has(message.id) && message.senderId !== currentUser.uid
+        );
+        if (incoming.length) {
+          if (wasAtBottom) {
+            messageUnreadCount = 0;
+            newMessageDividerId = null;
+            const latest = items[items.length - 1];
+            persistReadMarker(target, latest);
+          } else {
+            messageUnreadCount += incoming.length;
+            newMessageDividerId ||= incoming[0].id;
+          }
+          incoming.forEach(message => notifyIncomingMessage(message, target));
+        }
+      }
       renderMessages();
+      if (target.kind === "channel") renderChannels();
     },
-    err => showError(err, "Could not load messages")
+    err => {
+      messageSnapshotLoaded = true;
+      $("messages").replaceChildren();
+      const error = document.createElement("div");
+      error.className = "sidebar-empty";
+      error.textContent = "Messages could not be loaded. Check your connection and try again.";
+      $("messages").append(error);
+      showError(err, "Could not load messages");
+    },
+    linkedMessageId
   );
   pinsUnsub = subscribePinnedMessages(
     target,
@@ -957,11 +2025,16 @@ function attachChatListeners(target) {
 }
 
 function openHome() {
+  saveDraft();
   viewMode = "home";
   activeServer = null;
   activeChannel = null;
   activeConversation = null;
   selectedPeer = null;
+  if (serverRolesUnsub) {
+    serverRolesUnsub();
+    serverRolesUnsub = null;
+  }
   if (channelsUnsub) { channelsUnsub(); channelsUnsub = null; }
   teardownChatListeners();
   closePopovers();
@@ -978,6 +2051,8 @@ function openHome() {
   $("pinned-btn").classList.add("hidden");
   $("members-toggle-btn").classList.add("hidden");
   $("channel-search-wrap").classList.add("hidden");
+  $("saved-messages-btn").classList.add("hidden");
+  $("jump-to-latest-btn").classList.add("hidden");
 
   $("stage-icon").textContent = "👥";
   $("chat-title").textContent = "Friends & People";
@@ -989,12 +2064,14 @@ function openHome() {
 }
 
 async function openConversation(conv) {
+  saveDraft();
   viewMode = "dm";
   activeServer = null;
   activeChannel = null;
   activeConversation = conv;
   selectedPeer = null;
   if (channelsUnsub) { channelsUnsub(); channelsUnsub = null; }
+  if (serverRolesUnsub) { serverRolesUnsub(); serverRolesUnsub = null; }
   closePopovers();
 
   $("dm-sidebar-header").classList.remove("hidden");
@@ -1016,6 +2093,7 @@ async function openConversation(conv) {
   $("pinned-btn").classList.remove("hidden");
   $("members-toggle-btn").classList.toggle("hidden", !isGroup);
   $("channel-search-wrap").classList.remove("hidden");
+  $("saved-messages-btn").classList.remove("hidden");
 
   $("stage-icon").textContent = isGroup ? "G" : "@";
   $("chat-title").textContent = isGroup
@@ -1025,6 +2103,11 @@ async function openConversation(conv) {
     ? `${conv.participantIds.length} members`
     : selectedPeer?.statusText || `@${selectedPeer?.username || "user"}`;
   $("message-input").placeholder = `Message ${isGroup ? conv.name : `@${selectedPeer?.username || "user"}`}`;
+  savePrivatePreferences(rememberPrivateTarget(privatePreferences, {
+    kind: "dm",
+    id: conv.id,
+    label: isGroup ? conv.name : selectedPeer?.displayName || selectedPeer?.username || "Direct message"
+  }));
 
   attachChatListeners({ kind: "dm", id: conv.id });
   markConversationRead(conv.id, currentUser.uid).catch(() => {});
@@ -1035,9 +2118,15 @@ async function openConversation(conv) {
 }
 
 function openServer(server) {
+  const previousServerId = activeServer?.id;
+  saveDraft();
   viewMode = "server";
   activeServer = server;
   activeConversation = null;
+  if (previousServerId !== server.id) {
+    activeChannel = null;
+    channels = [];
+  }
   selectedPeer = null;
   closePopovers();
 
@@ -1046,13 +2135,72 @@ function openServer(server) {
   $("dm-nav-content").classList.add("hidden");
   $("server-nav-content").classList.remove("hidden");
   $("active-server-name").textContent = server.name;
+  $("active-server-count").textContent = `${server.memberIds?.length || 0} members`;
+
+  if (serverRolesUnsub) serverRolesUnsub();
+  serverRolesUnsub = subscribeServerRoles(
+    server.id,
+    roles => {
+      serverRolesCache.set(server.id, roles);
+      if (activeServer?.id === server.id) {
+        renderChannels();
+        renderMemberList();
+      }
+    },
+    err => showError(err, "Could not load server roles")
+  );
 
   if (channelsUnsub) channelsUnsub();
   channelsUnsub = subscribeChannels(
     server.id,
-    items => {
+    async items => {
+      const hasSnapshot = channelSnapshotsLoaded.has(server.id);
+      const incomingChannels = [];
+      if (hasSnapshot) {
+        items.forEach(channel => {
+          const key = `${server.id}:${channel.id}`;
+          const previous = previousChannelMessages.get(key);
+          const lastMessageAt = channel.lastMessageAt?.toMillis?.() || 0;
+          if (
+            channel.type === "text" &&
+            previous &&
+            lastMessageAt > previous.lastMessageAt &&
+            channel.lastSenderId !== currentUser.uid &&
+            channel.lastMessage !== previous.lastMessage &&
+            !(viewMode === "server" && activeServer?.id === server.id && activeChannel?.id === channel.id)
+          ) incomingChannels.push(channel);
+        });
+      }
       channels = items;
+      items.forEach(channel => previousChannelMessages.set(`${server.id}:${channel.id}`, {
+        lastMessageAt: channel.lastMessageAt?.toMillis?.() || 0,
+        lastMessage: channel.lastMessage || "",
+        lastSenderId: channel.lastSenderId || ""
+      }));
+      channelSnapshotsLoaded.add(server.id);
+      if (incomingChannels.length) {
+        await getUsersByIds(
+          [...new Set(incomingChannels.map(channel => channel.lastSenderId).filter(Boolean))],
+          usersCache
+        ).catch(error => console.warn("Could not load channel notification profiles:", error));
+        incomingChannels.forEach(channel => notifyIncomingMessage({
+          text: channel.lastMessage || "New message",
+          senderId: channel.lastSenderId,
+          senderDisplayName: usersCache.get(channel.lastSenderId)?.displayName || "New message"
+        }, { kind: "channel", serverId: server.id, id: channel.id }));
+      }
       renderChannels();
+      if (pendingChannelId) {
+        const pending = channels.find(channel => channel.id === pendingChannelId);
+        if (pending?.type === "text") {
+          pendingChannelId = null;
+          selectTextChannel(pending);
+          return;
+        }
+        pendingChannelId = null;
+        jumpToMessageId = null;
+        toast("That channel is no longer available.", "error");
+      }
       if (activeChannel) {
         const refreshed = channels.find(c => c.id === activeChannel.id);
         if (refreshed) {
@@ -1075,6 +2223,7 @@ function openServer(server) {
 }
 
 function selectTextChannel(channel) {
+  saveDraft();
   activeChannel = channel;
   $("welcome-panel").classList.add("hidden");
   $("chat-panel").classList.remove("hidden");
@@ -1082,11 +2231,19 @@ function selectTextChannel(channel) {
   $("pinned-btn").classList.remove("hidden");
   $("members-toggle-btn").classList.remove("hidden");
   $("channel-search-wrap").classList.remove("hidden");
+  $("saved-messages-btn").classList.remove("hidden");
 
   $("stage-icon").textContent = "#";
   $("chat-title").textContent = channel.name;
   $("chat-subtitle").textContent = channel.topic || `Welcome to #${channel.name}`;
   $("message-input").placeholder = `Message #${channel.name}`;
+  savePrivatePreferences(rememberPrivateTarget(privatePreferences, {
+    kind: "channel",
+    serverId: activeServer.id,
+    id: channel.id,
+    label: `#${channel.name}`,
+    serverName: activeServer.name
+  }));
 
   attachChatListeners({ kind: "channel", serverId: activeServer.id, id: channel.id });
   renderChannels();
@@ -1130,7 +2287,7 @@ function renderPinsList(items) {
     const head = document.createElement("div");
     head.className = "pin-card-head";
     const who = document.createElement("strong");
-    who.textContent = msg.senderDisplayName || msg.senderUsername || "User";
+    who.textContent = serverMemberName(msg.senderId, msg.senderDisplayName || msg.senderUsername);
     const unpin = document.createElement("button");
     unpin.className = "reply-cancel";
     unpin.textContent = "Unpin";
@@ -1138,7 +2295,11 @@ function renderPinsList(items) {
       const target = activeTarget();
       if (target) await togglePinMessage(target, msg.id, false).catch(() => {});
     });
-    head.append(who, unpin);
+    if (viewMode !== "server" || hasServerPermission("manageMessages", activeServer)) {
+      head.append(who, unpin);
+    } else {
+      head.append(who);
+    }
 
     const body = document.createElement("div");
     body.className = "msg-text";
@@ -1162,6 +2323,7 @@ function openEmojiPopover(anchorEl, context) {
         if (emojiPickerContext?.mode === "composer") {
           const input = $("message-input");
           input.value += emoji;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
           input.focus();
         } else if (emojiPickerContext?.mode === "reaction") {
           const target = activeTarget();
@@ -1194,6 +2356,7 @@ function openCreateServerModal() {
         <label>Icon URL (optional)<input id="srv-icon" class="field" type="url" placeholder="https://…"></label>
         <label>Accent Color<input id="srv-color" class="field" type="color" value="${randomServerColor()}" style="height:40px;padding:4px"></label>
       `;
+      addServerColorPresets(form, form.querySelector("#srv-color"));
       const actions = document.createElement("div");
       actions.className = "modal-actions";
       const cancel = document.createElement("button");
@@ -1293,7 +2456,7 @@ function openInviteModal() {
 
       const actions = document.createElement("div");
       actions.className = "modal-actions";
-      if (isServerMod(activeServer)) {
+      if (hasServerPermission("manageServer")) {
         const regen = document.createElement("button");
         regen.className = "btn btn-secondary";
         regen.textContent = "Generate New Code";
@@ -1385,15 +2548,37 @@ function openEditChannelModal(channel) {
     del.className = "btn btn-danger";
     del.style.marginRight = "auto";
     del.textContent = "Delete";
-    del.onclick = async () => {
-      try {
-        await deleteChannel(activeServer.id, channel.id);
-        if (activeChannel?.id === channel.id) activeChannel = null;
-        close();
-        toast("Channel deleted.");
-      } catch (err) {
-        showError(err, "Could not delete channel");
-      }
+    del.onclick = () => {
+      const serverId = activeServer.id;
+      const heading = document.createElement("h2");
+      heading.textContent = "Delete channel?";
+      const description = document.createElement("p");
+      description.textContent = `Remove #${channel.name}? Its nested message history may remain stored in Firestore.`;
+      const confirmActions = document.createElement("div");
+      confirmActions.className = "modal-actions";
+      const cancelDelete = document.createElement("button");
+      cancelDelete.type = "button";
+      cancelDelete.className = "btn btn-link";
+      cancelDelete.textContent = "Go Back";
+      cancelDelete.onclick = () => modal.replaceChildren(form);
+      const confirmDelete = document.createElement("button");
+      confirmDelete.type = "button";
+      confirmDelete.className = "btn btn-danger";
+      confirmDelete.textContent = "Delete Channel";
+      confirmDelete.onclick = async () => {
+        confirmDelete.disabled = true;
+        try {
+          await deleteChannel(serverId, channel.id);
+          if (activeChannel?.id === channel.id) activeChannel = null;
+          close();
+          toast("Channel deleted.");
+        } catch (error) {
+          showError(error, "Could not delete channel");
+          confirmDelete.disabled = false;
+        }
+      };
+      confirmActions.append(cancelDelete, confirmDelete);
+      modal.replaceChildren(heading, description, confirmActions);
     };
     const cancel = document.createElement("button");
     cancel.type = "button";
@@ -1425,8 +2610,275 @@ function openEditChannelModal(channel) {
   });
 }
 
+function openServerNicknameModal(member) {
+  if (!activeServer || member.uid !== currentUser?.uid) return;
+  const serverId = activeServer.id;
+  openModal("Server Nickname", `Choose how you appear in ${activeServer.name}.`, (modal, close) => {
+    const form = document.createElement("form");
+    const label = document.createElement("label");
+    label.textContent = "Nickname";
+    const input = document.createElement("input");
+    input.className = "field";
+    input.maxLength = 32;
+    input.value = activeServer.nicknames?.[member.uid] || "";
+    input.placeholder = member.displayName || member.username || "Nickname";
+    label.append(input);
+    const help = document.createElement("p");
+    help.className = "modal-help";
+    help.textContent = "Leave this blank and save to remove your server nickname.";
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn btn-link";
+    cancel.textContent = "Cancel";
+    cancel.onclick = close;
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.className = "btn btn-primary";
+    save.textContent = "Save Nickname";
+    actions.append(cancel, save);
+    form.append(label, help, actions);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      try {
+        const nickname = input.value.trim().slice(0, 32);
+        await setServerNickname(serverId, currentUser.uid, nickname);
+        activeServer.nicknames = { ...(activeServer.nicknames || {}) };
+        if (nickname) activeServer.nicknames[currentUser.uid] = nickname;
+        else delete activeServer.nicknames[currentUser.uid];
+        close();
+        renderMemberList();
+        renderMessages();
+        toast(nickname ? "Server nickname updated." : "Server nickname removed.", "success");
+      } catch (error) {
+        showError(error, "Could not update server nickname");
+      }
+    });
+    modal.append(form);
+  });
+}
+
+function openServerRolesModal() {
+  if (!activeServer || activeServer.ownerId !== currentUser?.uid) return;
+  const serverId = activeServer.id;
+  openModal("Manage Server Roles", "Create server-specific roles and choose their limited permissions.", (modal, close) => {
+    const roleList = document.createElement("div");
+    roleList.className = "server-role-list";
+    const form = document.createElement("form");
+    form.className = "server-role-form";
+    const nameLabel = document.createElement("label");
+    nameLabel.textContent = "Role name";
+    const nameInput = document.createElement("input");
+    nameInput.className = "field";
+    nameInput.required = true;
+    nameInput.minLength = 2;
+    nameInput.maxLength = 24;
+    nameLabel.append(nameInput);
+    const colorLabel = document.createElement("label");
+    colorLabel.textContent = "Role color";
+    const colorInput = document.createElement("input");
+    colorInput.className = "field";
+    colorInput.type = "color";
+    colorInput.value = "#5865f2";
+    colorLabel.append(colorInput);
+    const permissionsTitle = document.createElement("strong");
+    permissionsTitle.className = "server-role-permissions-title";
+    permissionsTitle.textContent = "Permissions";
+    const permissionInputs = new Map();
+    const permissionsList = document.createElement("div");
+    permissionsList.className = "server-role-permissions";
+    SERVER_ROLE_PERMISSIONS.forEach(permission => {
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = permission.id;
+      permissionInputs.set(permission.id, checkbox);
+      const text = document.createElement("span");
+      text.textContent = permission.label;
+      label.append(checkbox, text);
+      permissionsList.append(label);
+    });
+    const formActions = document.createElement("div");
+    formActions.className = "modal-actions";
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "btn btn-link";
+    reset.textContent = "New Role";
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.className = "btn btn-primary";
+    save.textContent = "Create Role";
+    formActions.append(reset, save);
+    form.append(nameLabel, colorLabel, permissionsTitle, permissionsList, formActions);
+    modal.append(roleList, form);
+
+    let editingRoleId = null;
+    const clearForm = () => {
+      editingRoleId = null;
+      form.reset();
+      colorInput.value = "#5865f2";
+      save.textContent = "Create Role";
+    };
+    const renderRoles = roles => {
+      serverRolesCache.set(serverId, roles);
+      roleList.replaceChildren();
+      if (!roles.length) {
+        const empty = document.createElement("p");
+        empty.className = "modal-help";
+        empty.textContent = "No custom roles yet.";
+        roleList.append(empty);
+        return;
+      }
+      roles.forEach(role => {
+        const row = document.createElement("div");
+        row.className = "server-role-row";
+        const details = document.createElement("div");
+        const title = document.createElement("strong");
+        title.textContent = role.name;
+        title.style.color = role.color;
+        const description = document.createElement("small");
+        description.textContent = (role.permissions || []).map(id =>
+          SERVER_ROLE_PERMISSIONS.find(permission => permission.id === id)?.label || id
+        ).join(" · ") || "No permissions";
+        details.append(title, description);
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "btn btn-secondary";
+        edit.textContent = "Edit";
+        edit.onclick = () => {
+          editingRoleId = role.id;
+          nameInput.value = role.name;
+          colorInput.value = role.color || "#5865f2";
+          permissionInputs.forEach((checkbox, id) => {
+            checkbox.checked = (role.permissions || []).includes(id);
+          });
+          save.textContent = "Save Role";
+        };
+        const assigned = Object.values(activeServer?.roles || {}).includes(role.id);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "btn btn-danger";
+        remove.textContent = "Delete";
+        remove.disabled = assigned;
+        remove.title = assigned ? "Reassign members before deleting this role." : "Delete this role";
+        remove.onclick = async () => {
+          try {
+            await deleteServerRole(serverId, role.id);
+            renderRoles((await listServerRoles(serverId)));
+            clearForm();
+          } catch (error) {
+            showError(error, "Could not delete role");
+          }
+        };
+        row.append(details, edit, remove);
+        roleList.append(row);
+      });
+    };
+    const reloadRoles = async () => {
+      try {
+        renderRoles(await listServerRoles(serverId));
+      } catch (error) {
+        showError(error, "Could not load server roles");
+      }
+    };
+    reset.onclick = clearForm;
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const input = {
+        name: nameInput.value,
+        color: colorInput.value,
+        permissions: [...permissionInputs.values()]
+          .filter(checkbox => checkbox.checked)
+          .map(checkbox => checkbox.value)
+      };
+      const duplicate = (serverRolesCache.get(serverId) || []).some(role =>
+        role.id !== editingRoleId && role.name.toLowerCase() === input.name.trim().toLowerCase()
+      );
+      if (duplicate) {
+        showError(new Error("Role names must be unique within this server."), "Could not save role");
+        return;
+      }
+      try {
+        if (editingRoleId) await updateServerRole(serverId, editingRoleId, input);
+        else await createServerRole(serverId, currentUser.uid, input, (serverRolesCache.get(serverId) || []).length);
+        clearForm();
+        await reloadRoles();
+        renderChannels();
+        renderMemberList();
+        toast("Server role saved.", "success");
+      } catch (error) {
+        showError(error, "Could not save role");
+      }
+    });
+    reloadRoles();
+  });
+}
+
+function openAmbientAudioModal() {
+  openModal("Ambient Sound", "A quiet, original synth ambience. Playback is off unless you start it.", (modal, close) => {
+    const help = document.createElement("p");
+    help.className = "modal-help";
+    help.textContent = "This sound is generated locally with Web Audio; no music files or third-party tracks are used.";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "btn btn-primary ambient-audio-toggle";
+    const volumeLabel = document.createElement("label");
+    volumeLabel.textContent = "Volume";
+    const volume = document.createElement("input");
+    volume.type = "range";
+    volume.className = "ambient-volume";
+    volume.min = "0";
+    volume.max = "1";
+    volume.step = "0.01";
+    volume.value = String(ambientVolume);
+    volume.setAttribute("aria-label", "Ambient sound volume");
+    const volumeValue = document.createElement("span");
+    volumeValue.className = "ambient-volume-value";
+    const updateLabel = () => {
+      toggle.textContent = ambientPlaying ? "Pause ambience" : "Play ambience";
+      toggle.setAttribute("aria-pressed", String(ambientPlaying));
+      volumeValue.textContent = `${Math.round(ambientVolume * 100)}%`;
+      $("ambient-audio-btn").classList.toggle("active", ambientPlaying);
+      $("ambient-audio-btn").setAttribute("aria-pressed", String(ambientPlaying));
+    };
+    toggle.onclick = async () => {
+      try {
+        if (!ambientAudio) {
+          ambientAudio = createAmbientAudio();
+          ambientAudio.setVolume(ambientVolume);
+        }
+        if (ambientPlaying) await ambientAudio.pause();
+        else await ambientAudio.play();
+        ambientPlaying = !ambientPlaying;
+        updateLabel();
+      } catch (error) {
+        showError(error, "Could not play ambient sound");
+      }
+    };
+    volume.addEventListener("input", () => {
+      saveAmbientVolume(volume.value);
+      updateLabel();
+    });
+    volumeLabel.append(volume);
+    const volumeRow = document.createElement("div");
+    volumeRow.className = "ambient-volume-row";
+    volumeRow.append(volumeLabel, volumeValue);
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const done = document.createElement("button");
+    done.type = "button";
+    done.className = "btn btn-link";
+    done.textContent = "Done";
+    done.onclick = close;
+    actions.append(done);
+    updateLabel();
+    modal.append(help, toggle, volumeRow, actions);
+  });
+}
+
 function openServerSettingsModal() {
-  if (!activeServer) return;
+  if (!activeServer || !hasServerPermission("manageServer")) return;
   openModal("Server Settings", `Manage ${activeServer.name}.`, (modal, close) => {
     const form = document.createElement("form");
     form.innerHTML = `
@@ -1435,6 +2887,18 @@ function openServerSettingsModal() {
       <label>Icon URL<input id="ss-icon" class="field" type="url" value="${(activeServer.iconURL || "").replace(/"/g, "&quot;")}"></label>
       <label>Accent Color<input id="ss-color" class="field" type="color" value="${activeServer.iconColor || "#5865f2"}" style="height:40px;padding:4px"></label>
     `;
+    addServerColorPresets(form, form.querySelector("#ss-color"));
+    const welcomeLabel = document.createElement("label");
+    welcomeLabel.textContent = "Welcome Message";
+    const welcomeInput = document.createElement("textarea");
+    welcomeInput.id = "ss-welcome";
+    welcomeInput.className = "field";
+    welcomeInput.maxLength = 500;
+    welcomeInput.rows = 4;
+    welcomeInput.placeholder = "A short message shown at the top of the default channel.";
+    welcomeInput.value = activeServer.welcomeMessage || "";
+    welcomeLabel.append(welcomeInput);
+    form.append(welcomeLabel);
     const actions = document.createElement("div");
     actions.className = "modal-actions";
     const cancel = document.createElement("button");
@@ -1456,7 +2920,8 @@ function openServerSettingsModal() {
           name: modal.querySelector("#ss-name").value,
           description: modal.querySelector("#ss-desc").value,
           iconURL: modal.querySelector("#ss-icon").value,
-          iconColor: modal.querySelector("#ss-color").value
+          iconColor: modal.querySelector("#ss-color").value,
+          welcomeMessage: modal.querySelector("#ss-welcome").value
         });
         close();
         toast("Server updated.", "success");
@@ -1469,12 +2934,29 @@ function openServerSettingsModal() {
 }
 
 function openUserProfileModal() {
+  const themeSettings = normalizeThemeSettings(profile.theme, profile.customTheme);
   openModal("User Settings", "Customize how others see you across Orbit.", (modal, close) => {
     const form = document.createElement("form");
     form.innerHTML = `
+      <label>App Theme
+        <select id="up-theme" class="field">
+          <option value="dark"${themeSettings.theme === "dark" ? " selected" : ""}>Dark</option>
+          <option value="light"${themeSettings.theme === "light" ? " selected" : ""}>Light</option>
+          <option value="midnight"${themeSettings.theme === "midnight" ? " selected" : ""}>Midnight</option>
+          <option value="custom"${themeSettings.theme === "custom" ? " selected" : ""}>Custom</option>
+        </select>
+      </label>
+      <div id="theme-custom-controls" class="theme-custom-controls${themeSettings.theme === "custom" ? "" : " hidden"}">
+        <label>App Background<input id="up-theme-background" class="field" type="color" value="${themeSettings.customTheme.background}"></label>
+        <label>Sidebar<input id="up-theme-sidebar" class="field" type="color" value="${themeSettings.customTheme.sidebar}"></label>
+        <label>Chat Panels<input id="up-theme-panel" class="field" type="color" value="${themeSettings.customTheme.panel}"></label>
+        <label>Accent<input id="up-theme-accent" class="field" type="color" value="${themeSettings.customTheme.accent}"></label>
+        <label>Main Text<input id="up-theme-text" class="field" type="color" value="${themeSettings.customTheme.text}"></label>
+      </div>
       <label>Display Name<input id="up-name" class="field" required maxlength="40" value="${(profile.displayName || "").replace(/"/g, "&quot;")}"></label>
       <label>Username<input id="up-user" class="field" required maxlength="20" value="${(profile.username || "").replace(/"/g, "&quot;")}"></label>
       <label>Custom Status<input id="up-stext" class="field" maxlength="80" placeholder="Playing, building, vibing…" value="${(profile.statusText || "").replace(/"/g, "&quot;")}"></label>
+      <label>Status Emoji<input id="up-status-emoji" class="field" maxlength="16" placeholder="🎧" value="${(profile.statusEmoji || "").replace(/"/g, "&quot;")}"></label>
       <label>Presence
         <select id="up-status" class="field">
           <option value="online"${profile.status === "online" ? " selected" : ""}>Online</option>
@@ -1486,7 +2968,76 @@ function openUserProfileModal() {
       <label>About Me<textarea id="up-about" class="field" rows="2" maxlength="190">${(profile.about || "").replace(/</g, "&lt;")}</textarea></label>
       <label>Avatar URL<input id="up-photo" class="field" type="url" placeholder="https://…" value="${(profile.photoURL || "").replace(/"/g, "&quot;")}"></label>
       <label>Profile Banner Color<input id="up-banner" class="field" type="color" value="${profile.bannerColor || "#5865f2"}" style="height:40px;padding:4px"></label>
+      <label>Profile Accent Color<input id="up-accent" class="field" type="color" value="${profile.accentColor || "#5865f2"}" style="height:40px;padding:4px"></label>
     `;
+    const themeSelect = form.querySelector("#up-theme");
+    const customThemeControls = form.querySelector("#theme-custom-controls");
+    themeSelect.addEventListener("change", () => {
+      customThemeControls.classList.toggle("hidden", themeSelect.value !== "custom");
+    });
+    const preferenceSection = document.createElement("section");
+    preferenceSection.className = "settings-preferences";
+    const preferenceTitle = document.createElement("h3");
+    preferenceTitle.textContent = "Interface & Notifications";
+    preferenceSection.append(preferenceTitle);
+    const addSelect = (id, labelText, options, currentValue) => {
+      const label = document.createElement("label");
+      label.textContent = labelText;
+      const select = document.createElement("select");
+      select.id = id;
+      select.className = "field";
+      options.forEach(([value, text]) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        option.selected = String(currentValue) === value;
+        select.append(option);
+      });
+      label.append(select);
+      preferenceSection.append(label);
+    };
+    addSelect("pref-font-scale", "Message text size", [
+      ["0.9", "Small"], ["1", "Default"], ["1.1", "Large"], ["1.2", "Extra large"]
+    ], devicePreferences.fontScale);
+    addSelect("pref-density", "Message layout", [
+      ["comfortable", "Comfortable"], ["compact", "Compact"]
+    ], devicePreferences.density);
+    addSelect("pref-channel-sort", "Channel order", [
+      ["position", "Server order"], ["name", "Alphabetical"]
+    ], devicePreferences.channelSort);
+    const addCheckbox = (id, labelText, checked) => {
+      const label = document.createElement("label");
+      label.className = "preference-checkbox";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.id = id;
+      input.checked = checked;
+      const text = document.createElement("span");
+      text.textContent = labelText;
+      label.append(input, text);
+      preferenceSection.append(label);
+    };
+    addCheckbox("pref-desktop-notifications", "Desktop notifications", devicePreferences.notifications.desktop);
+    addCheckbox("pref-notification-sound", "Play a local notification sound", devicePreferences.notifications.sound);
+    addCheckbox("pref-mentions-only", "Only notify for mentions", devicePreferences.notifications.mentionsOnly);
+    addCheckbox("pref-respect-dnd", "Respect Do Not Disturb status", devicePreferences.notifications.respectDnd);
+    const activePreferenceTarget = currentTarget();
+    if (activePreferenceTarget?.kind === "channel") {
+      const key = targetPreferenceKey(activePreferenceTarget);
+      addCheckbox(
+        "pref-channel-notifications",
+        "Notifications for this channel",
+        privatePreferences.notificationChannels[key] !== false
+      );
+    }
+    if (activeConversation) {
+      addCheckbox(
+        "pref-mute-conversation",
+        "Mute this conversation",
+        privatePreferences.mutedConversations.includes(activeConversation.id)
+      );
+    }
+    form.append(preferenceSection);
     const actions = document.createElement("div");
     actions.className = "modal-actions";
     const cancel = document.createElement("button");
@@ -1509,14 +3060,76 @@ function openUserProfileModal() {
           displayName: modal.querySelector("#up-name").value,
           username: modal.querySelector("#up-user").value,
           statusText: modal.querySelector("#up-stext").value,
+          statusEmoji: modal.querySelector("#up-status-emoji").value,
           status: modal.querySelector("#up-status").value,
           about: modal.querySelector("#up-about").value,
           photoURL: modal.querySelector("#up-photo").value,
-          bannerColor: modal.querySelector("#up-banner").value
+          bannerColor: modal.querySelector("#up-banner").value,
+          accentColor: modal.querySelector("#up-accent").value,
+          theme: themeSelect.value,
+          customTheme: {
+            background: modal.querySelector("#up-theme-background").value,
+            sidebar: modal.querySelector("#up-theme-sidebar").value,
+            panel: modal.querySelector("#up-theme-panel").value,
+            accent: modal.querySelector("#up-theme-accent").value,
+            text: modal.querySelector("#up-theme-text").value
+          }
         });
+        let desktopNotifications = modal.querySelector("#pref-desktop-notifications").checked;
+        if (desktopNotifications) {
+          if (!("Notification" in window)) {
+            desktopNotifications = false;
+            toast("Desktop notifications are not supported by this browser.", "error");
+          } else if (Notification.permission !== "granted") {
+            desktopNotifications = (await Notification.requestPermission()) === "granted";
+            if (!desktopNotifications) toast("Notification permission was not granted.");
+          }
+        }
+        let nextPreferences = normalizeDevicePreferences({
+          ...devicePreferences,
+          fontScale: Number(modal.querySelector("#pref-font-scale").value),
+          density: modal.querySelector("#pref-density").value,
+          channelSort: modal.querySelector("#pref-channel-sort").value,
+          notifications: {
+            ...devicePreferences.notifications,
+            desktop: desktopNotifications,
+            sound: modal.querySelector("#pref-notification-sound").checked,
+            mentionsOnly: modal.querySelector("#pref-mentions-only").checked,
+            respectDnd: modal.querySelector("#pref-respect-dnd").checked,
+          }
+        });
+        let nextPrivatePreferences = privatePreferences;
+        if (activePreferenceTarget?.kind === "channel") {
+          nextPrivatePreferences = {
+            ...nextPrivatePreferences,
+            notificationChannels: {
+              ...nextPrivatePreferences.notificationChannels,
+              [targetPreferenceKey(activePreferenceTarget)]:
+                modal.querySelector("#pref-channel-notifications").checked
+            }
+          };
+        }
+        if (activeConversation) {
+          const muted = modal.querySelector("#pref-mute-conversation").checked;
+          nextPrivatePreferences = {
+            ...nextPrivatePreferences,
+            mutedConversations: muted
+              ? [...new Set([...nextPrivatePreferences.mutedConversations, activeConversation.id])]
+              : nextPrivatePreferences.mutedConversations.filter(id => id !== activeConversation.id)
+          };
+        }
+        if (activeConversation && modal.querySelector("#pref-mute-conversation").checked) {
+          savePrivatePreferences(nextPrivatePreferences);
+        } else if (activePreferenceTarget?.kind === "channel" || activeConversation) {
+          savePrivatePreferences(nextPrivatePreferences);
+        }
+        saveDevicePreferences(nextPreferences);
+        applyTheme(document.documentElement, profile);
         usersCache.set(currentUser.uid, profile);
         renderMyPanel();
         renderMemberList();
+        renderChannels();
+        renderConversationList();
         close();
         toast("Profile updated.", "success");
       } catch (err) {
@@ -1542,27 +3155,39 @@ function openUserProfileCard(member) {
     img.className = "avatar";
     img.src = avatar(member);
     img.alt = "";
+    img.dataset.profileUid = member.uid;
     const dot = document.createElement("span");
     dot.className = `status-dot ${effectiveStatus(member)}`;
     wrap.append(img, dot);
     head.append(wrap);
 
     const h2 = document.createElement("h2");
-    h2.textContent = member.displayName || member.username;
+    h2.textContent = `${member.statusEmoji ? `${member.statusEmoji} ` : ""}${member.displayName || member.username}`;
     const handle = document.createElement("p");
     handle.textContent = `@${member.username} · ${statusLabel(effectiveStatus(member))}`;
     modal.append(banner, head, h2, handle);
 
     if (viewMode === "server" && activeServer) {
-      const role =
+      const roleId =
         member.uid === activeServer.ownerId ? "owner" : activeServer.roles?.[member.uid] || "member";
       const chips = document.createElement("div");
       chips.className = "profile-badge-row";
       const chip = document.createElement("span");
-      chip.className = `role-chip ${role}`;
-      chip.textContent = role;
+      chip.className = `role-chip${roleId === "owner" || roleId === "admin" ? ` ${roleId}` : ""}`;
+      chip.textContent = serverRoleName(roleId);
+      const roleDefinition = (serverRolesCache.get(activeServer.id) || []).find(item => item.id === roleId);
+      if (roleDefinition) {
+        chip.style.color = roleDefinition.color;
+        chip.style.background = `${roleDefinition.color}22`;
+      }
       chips.append(chip);
       modal.append(chips);
+      if (activeServer.nicknames?.[member.uid]) {
+        const nickname = document.createElement("p");
+        nickname.className = "server-nickname-note";
+        nickname.textContent = `Server nickname: ${activeServer.nicknames[member.uid]}`;
+        modal.append(nickname);
+      }
     }
 
     if (member.statusText) {
@@ -1578,11 +3203,116 @@ function openUserProfileCard(member) {
       about.textContent = member.about;
       modal.append(about);
     }
+    if (member.lastSeen?.toDate) {
+      const lastSeen = document.createElement("p");
+      lastSeen.className = "profile-last-seen";
+      lastSeen.textContent = `Last seen ${member.lastSeen.toDate().toLocaleString()}`;
+      modal.append(lastSeen);
+    }
+    if (member.createdAt?.toDate) {
+      const created = document.createElement("p");
+      created.className = "profile-created-at";
+      created.textContent = `On Orbit since ${member.createdAt.toDate().toLocaleDateString(undefined, {
+        month: "long",
+        year: "numeric"
+      })}`;
+      modal.append(created);
+    }
+    if (member.uid !== currentUser.uid) {
+      const mutualServers = servers.filter(server => server.memberIds?.includes(member.uid));
+      if (mutualServers.length) {
+        const mutual = document.createElement("p");
+        mutual.className = "profile-mutual-servers";
+        mutual.textContent = `Mutual servers: ${mutualServers.map(server => server.name).join(", ")}`;
+        modal.append(mutual);
+      }
+    }
 
     const actions = document.createElement("div");
     actions.className = "modal-actions";
 
+    if (viewMode === "server" && activeServer && member.uid === currentUser.uid) {
+      const nicknameBtn = document.createElement("button");
+      nicknameBtn.className = "btn btn-secondary";
+      nicknameBtn.textContent = "Set Server Nickname";
+      nicknameBtn.onclick = () => {
+        close();
+        openServerNicknameModal(member);
+      };
+      actions.append(nicknameBtn);
+    }
+
     if (member.uid !== currentUser.uid) {
+      const copyUsername = document.createElement("button");
+      copyUsername.type = "button";
+      copyUsername.className = "btn btn-secondary";
+      copyUsername.textContent = "Copy Username";
+      copyUsername.onclick = () => copyText(`@${member.username}`, "Username copied.")
+        .catch(error => showError(error, "Could not copy username"));
+      actions.append(copyUsername);
+
+      const isFavorite = privatePreferences.favoriteUsers.includes(member.uid);
+      const favoriteButton = document.createElement("button");
+      favoriteButton.type = "button";
+      favoriteButton.className = "btn btn-secondary";
+      favoriteButton.textContent = isFavorite ? "Remove Favorite" : "Add Favorite";
+      favoriteButton.onclick = () => {
+        const favorites = togglePrivateId(privatePreferences.favoriteUsers, member.uid);
+        savePrivatePreferences({ ...privatePreferences, favoriteUsers: favorites });
+        renderConversationList();
+        close();
+      };
+      actions.append(favoriteButton);
+
+      const existingRequest = friendRequests.find(request =>
+        ((request.fromUid === currentUser.uid && request.toUid === member.uid) ||
+         (request.fromUid === member.uid && request.toUid === currentUser.uid)) &&
+        (request.status === "pending" || request.status === "accepted")
+      );
+      if (existingRequest?.status === "accepted") {
+        const status = document.createElement("span");
+        status.className = "friend-request-status";
+        status.textContent = "Friends";
+        actions.append(status);
+      } else if (existingRequest?.direction === "received") {
+        const accept = document.createElement("button");
+        accept.type = "button";
+        accept.className = "btn btn-primary";
+        accept.textContent = "Accept Request";
+        accept.onclick = async () => {
+          try {
+            await updateFriendRequest(existingRequest, currentUser.uid, "accepted");
+            toast("Friend request accepted.", "success");
+            close();
+          } catch (error) {
+            showError(error, "Could not accept friend request");
+          }
+        };
+        actions.append(accept);
+      } else if (existingRequest) {
+        const pending = document.createElement("span");
+        pending.className = "friend-request-status";
+        pending.textContent = "Request sent";
+        actions.append(pending);
+      } else {
+        const addFriend = document.createElement("button");
+        addFriend.type = "button";
+        addFriend.className = "btn btn-secondary";
+        addFriend.textContent = "Add Friend";
+        addFriend.onclick = async () => {
+          addFriend.disabled = true;
+          try {
+            await sendFriendRequest(currentUser.uid, member.uid);
+            toast("Friend request sent.", "success");
+            close();
+          } catch (error) {
+            showError(error, "Could not send friend request");
+            addFriend.disabled = false;
+          }
+        };
+        actions.append(addFriend);
+      }
+
       const msgBtn = document.createElement("button");
       msgBtn.className = "btn btn-primary";
       msgBtn.textContent = "Message";
@@ -1599,25 +3329,69 @@ function openUserProfileCard(member) {
       };
       actions.append(msgBtn);
 
-      if (viewMode === "server" && activeServer && activeServer.ownerId === currentUser.uid) {
-        const curRole = activeServer.roles?.[member.uid] || "member";
+      if (
+        viewMode === "server" &&
+        activeServer &&
+        activeServer.ownerId === currentUser.uid &&
+        member.uid !== activeServer.ownerId
+      ) {
+        const roleLabel = document.createElement("label");
+        roleLabel.className = "server-role-assignment";
+        roleLabel.textContent = "Server role";
+        const roleSelect = document.createElement("select");
+        roleSelect.className = "field";
+        roleSelect.setAttribute("aria-label", "Server role");
+        const currentRole = activeServer.roles?.[member.uid] || "member";
+        const options = [
+          { id: "member", name: "Member" },
+          { id: "admin", name: "Admin" },
+          ...(serverRolesCache.get(activeServer.id) || [])
+        ];
+        options.forEach(role => {
+          const option = document.createElement("option");
+          option.value = role.id;
+          option.textContent = role.name;
+          option.selected = role.id === currentRole;
+          roleSelect.append(option);
+        });
+        roleLabel.append(roleSelect);
+        modal.append(roleLabel);
         const roleBtn = document.createElement("button");
         roleBtn.className = "btn btn-secondary";
-        roleBtn.textContent = curRole === "admin" ? "Remove Admin" : "Make Admin";
+        roleBtn.textContent = "Save Role";
+        roleBtn.disabled = true;
+        listServerRoles(activeServer.id).then(roles => {
+          serverRolesCache.set(activeServer.id, roles);
+          roles.forEach(role => {
+            if ([...roleSelect.options].some(option => option.value === role.id)) return;
+            const option = document.createElement("option");
+            option.value = role.id;
+            option.textContent = role.name;
+            option.selected = role.id === currentRole;
+            roleSelect.append(option);
+          });
+          roleBtn.disabled = false;
+        }).catch(error => showError(error, "Could not load server roles"));
         roleBtn.onclick = async () => {
           try {
-            const nextRole = curRole === "admin" ? "member" : "admin";
-            await updateMemberRole(activeServer.id, member.uid, nextRole);
-            activeServer.roles = { ...(activeServer.roles || {}), [member.uid]: nextRole };
+            await updateMemberRole(activeServer.id, member.uid, roleSelect.value);
+            activeServer.roles = { ...(activeServer.roles || {}), [member.uid]: roleSelect.value };
             close();
             renderMemberList();
-            toast(`${member.displayName} is now ${nextRole}.`);
+            toast(`${member.displayName || member.username} is now ${serverRoleName(roleSelect.value)}.`);
           } catch (err) {
             showError(err, "Could not change role");
           }
         };
         actions.append(roleBtn);
+      }
 
+      if (
+        viewMode === "server" &&
+        activeServer &&
+        member.uid !== activeServer.ownerId &&
+        hasServerPermission("manageMembers")
+      ) {
         const kickBtn = document.createElement("button");
         kickBtn.className = "btn btn-danger";
         kickBtn.textContent = "Kick";
@@ -1625,7 +3399,7 @@ function openUserProfileCard(member) {
           try {
             await kickMember(activeServer, member.uid);
             close();
-            toast(`${member.displayName} removed from server.`);
+            toast(`${member.displayName || member.username} removed from server.`);
           } catch (err) {
             showError(err, "Could not kick member");
           }
@@ -1640,6 +3414,152 @@ function openUserProfileCard(member) {
     closeBtn.onclick = close;
     actions.append(closeBtn);
     modal.append(actions);
+  });
+}
+
+async function openFriendRequestsModal() {
+  const visibleRequests = friendRequests.filter(request =>
+    request.status === "pending" || request.status === "accepted"
+  );
+  const otherIds = [...new Set(visibleRequests.map(request =>
+    request.direction === "received" ? request.fromUid : request.toUid
+  ))];
+  const people = await getUsersByIds(otherIds, usersCache);
+  const peopleById = new Map(people.map(person => [person.uid, person]));
+  openModal("Friends & Requests", "Manage the friend requests you have sent and received.", (modal, close) => {
+    const list = document.createElement("div");
+    list.className = "friend-request-list";
+    if (!visibleRequests.length) {
+      const empty = document.createElement("div");
+      empty.className = "sidebar-empty";
+      empty.textContent = "No friend requests yet. Open a profile and choose Add Friend.";
+      list.append(empty);
+    }
+    visibleRequests.forEach(request => {
+      const personId = request.direction === "received" ? request.fromUid : request.toUid;
+      const person = peopleById.get(personId) || {
+        uid: personId,
+        displayName: "Unknown user",
+        username: "unknown"
+      };
+      const row = document.createElement("div");
+      row.className = "friend-request-row";
+      const avatarImg = document.createElement("img");
+      avatarImg.className = "avatar sm";
+      avatarImg.src = avatar(person);
+      avatarImg.alt = "";
+      const identity = document.createElement("div");
+      identity.className = "friend-request-identity";
+      const name = document.createElement("strong");
+      name.textContent = person.displayName || person.username;
+      const handle = document.createElement("small");
+      handle.textContent = `@${person.username}`;
+      identity.append(name, handle);
+      row.append(avatarImg, identity);
+      if (request.status === "accepted") {
+        const status = document.createElement("span");
+        status.className = "friend-request-status";
+        status.textContent = "Friends";
+        row.append(status);
+      } else {
+        const actionGroup = document.createElement("div");
+        actionGroup.className = "friend-request-actions";
+        const action = (label, status, className) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = `btn ${className}`;
+          button.textContent = label;
+          button.addEventListener("click", async () => {
+            button.disabled = true;
+            try {
+              await updateFriendRequest(request, currentUser.uid, status);
+              toast(status === "accepted" ? "Friend request accepted." : "Friend request updated.", "success");
+            } catch (error) {
+              showError(error, "Could not update friend request");
+              button.disabled = false;
+            }
+          });
+          return button;
+        };
+        if (request.direction === "received") {
+          actionGroup.append(
+            action("Accept", "accepted", "btn-primary"),
+            action("Decline", "declined", "btn-secondary")
+          );
+        } else {
+          const pending = document.createElement("small");
+          pending.className = "friend-request-status";
+          pending.textContent = "Request sent";
+          actionGroup.append(pending, action("Cancel", "cancelled", "btn-secondary"));
+        }
+        row.append(actionGroup);
+      }
+      list.append(row);
+    });
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const done = document.createElement("button");
+    done.type = "button";
+    done.className = "btn btn-link";
+    done.textContent = "Done";
+    done.onclick = close;
+    actions.append(done);
+    modal.append(list, actions);
+  });
+}
+
+function openQuickSwitchModal() {
+  const items = privatePreferences.recentTargets;
+  openModal("Quick Switch", "Jump to a recent channel or conversation. Shortcut: Ctrl+K.", (modal, close) => {
+    const list = document.createElement("div");
+    list.className = "quick-switch-list";
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "sidebar-empty";
+      empty.textContent = "Your recently visited channels and conversations will appear here.";
+      list.append(empty);
+    }
+    items.forEach(item => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "quick-switch-item";
+      button.textContent = item.kind === "channel"
+        ? `${item.serverName} · ${item.label}`
+        : item.label;
+      button.addEventListener("click", () => {
+        close();
+        if (item.kind === "channel") {
+          const server = servers.find(entry => entry.id === item.serverId);
+          if (!server) return toast("That server is no longer available.", "error");
+          pendingChannelId = item.id;
+          openServer(server);
+        } else {
+          const conversation = conversations.find(entry => entry.id === item.id);
+          if (!conversation) return toast("That conversation is no longer available.", "error");
+          openConversation(conversation);
+        }
+      });
+      list.append(button);
+    });
+    modal.append(list);
+  });
+}
+
+function openWhatsNewModal() {
+  openModal("What's New", "Small quality-of-life improvements in this Orbit update.", modal => {
+    const list = document.createElement("ul");
+    list.className = "whats-new-list";
+    [
+      "Save messages, recover drafts, and retry failed sends.",
+      "Tune text size and message density, favorite channels and people, and use Ctrl+K to switch quickly.",
+      "Configure browser notifications, mentions-only alerts, sound, DND behavior, and channel mutes.",
+      "Copy messages and links, inspect exact timestamps, and track unread messages while catching up."
+    ].forEach(text => {
+      const item = document.createElement("li");
+      item.textContent = text;
+      list.append(item);
+    });
+    modal.append(list);
   });
 }
 
@@ -1799,6 +3719,11 @@ function openRenameGroupModal() {
 // ===== Event Wiring =====
 $("home-server-btn").addEventListener("click", () => { openHome(); setMobileNav(false); });
 $("nav-friends-btn").addEventListener("click", () => { openHome(); setMobileNav(false); });
+$("friend-requests-btn").addEventListener("click", () =>
+  openFriendRequestsModal().catch(error => showError(error, "Could not open friend requests"))
+);
+$("quick-switch-btn").addEventListener("click", openQuickSwitchModal);
+$("whats-new-btn").addEventListener("click", openWhatsNewModal);
 $("find-conversation-btn").addEventListener("click", () => { openHome(); $("people-search").focus(); });
 $("add-server-btn").addEventListener("click", openCreateServerModal);
 $("join-server-btn").addEventListener("click", openJoinServerModal);
@@ -1825,44 +3750,40 @@ $("server-menu-btn").addEventListener("click", e => {
 $("menu-invite-btn").addEventListener("click", () => { closePopovers(); openInviteModal(); });
 $("menu-create-channel-btn").addEventListener("click", () => { closePopovers(); openCreateChannelModal("text"); });
 $("menu-server-settings-btn").addEventListener("click", () => { closePopovers(); openServerSettingsModal(); });
-$("menu-leave-server-btn").addEventListener("click", async () => {
+$("menu-manage-roles-btn").addEventListener("click", () => {
+  closePopovers();
+  openServerRolesModal();
+});
+$("ambient-audio-btn").addEventListener("click", openAmbientAudioModal);
+$("menu-leave-server-btn").addEventListener("click", () => {
   closePopovers();
   if (!activeServer) return;
-  try {
-    await leaveServer(activeServer, currentUser.uid);
-    toast(`Left ${activeServer.name}.`);
-    openHome();
-  } catch (err) {
-    showError(err, "Could not leave server");
-  }
+  const server = activeServer;
+  confirmAction(
+    "Leave server?",
+    `You will leave ${server.name} and lose access to its channels until you rejoin.`,
+    "Leave Server",
+    async () => {
+      await leaveServer(server, currentUser.uid);
+      toast(`Left ${server.name}.`);
+      openHome();
+    }
+  );
 });
 $("menu-delete-server-btn").addEventListener("click", () => {
   closePopovers();
   if (!activeServer) return;
-  openModal("Delete Server", `Are you sure you want to permanently delete ${activeServer.name}?`, (modal, close) => {
-    const actions = document.createElement("div");
-    actions.className = "modal-actions";
-    const cancel = document.createElement("button");
-    cancel.className = "btn btn-link";
-    cancel.textContent = "Cancel";
-    cancel.onclick = close;
-    const del = document.createElement("button");
-    del.className = "btn btn-danger";
-    del.textContent = "Delete Server";
-    del.onclick = async () => {
-      try {
-        const srv = activeServer;
-        await deleteServer(srv);
-        close();
-        toast(`Deleted ${srv.name}.`);
-        openHome();
-      } catch (err) {
-        showError(err, "Could not delete server");
-      }
-    };
-    actions.append(cancel, del);
-    modal.append(actions);
-  });
+  const server = activeServer;
+  confirmAction(
+    "Delete server?",
+    `Remove ${server.name} and its invite from the app? Nested Firestore data may remain stored.`,
+    "Delete Server",
+    async () => {
+      await deleteServer(server);
+      toast(`Deleted ${server.name}.`);
+      openHome();
+    }
+  );
 });
 
 document.querySelectorAll(".category-toggle").forEach(btn => {
@@ -1872,6 +3793,85 @@ document.querySelectorAll(".category-toggle").forEach(btn => {
     btn.setAttribute("aria-expanded", String(!expanded));
     target.classList.toggle("hidden", expanded);
   });
+});
+
+document.addEventListener("keydown", event => {
+  const target = event.target;
+  const typing = target instanceof HTMLElement &&
+    (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    openQuickSwitchModal();
+  } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "m") {
+    event.preventDefault();
+    if (!$("chat-panel").classList.contains("hidden")) $("message-input").focus();
+    else $("people-search").focus();
+  } else if (event.key === "/" && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    if (activeTarget()) $("channel-search-input").focus();
+    else $("people-search").focus();
+  } else if (event.key === "Escape") {
+    closeMessageContextMenu();
+    profileHoverCard?.remove();
+    profileHoverCard = null;
+    profileHoverAnchor = null;
+    clearTimeout(profileHoverTimer);
+  }
+});
+
+window.addEventListener("online", () => {
+  updateConnectivityIndicator();
+  pendingDraftWrites.forEach((pending, key) => {
+    clearTimeout(pending.timer);
+    pending.timer = setTimeout(() => persistPendingDraft(key, pending), 0);
+  });
+  if (privatePreferencesDirty) savePrivatePreferences(privatePreferences, true);
+});
+window.addEventListener("offline", updateConnectivityIndicator);
+
+document.addEventListener("pointerover", event => {
+  const anchor = event.target.closest?.("[data-profile-uid]");
+  if (!anchor) return;
+  if (anchor === profileHoverAnchor) {
+    clearTimeout(profileHoverTimer);
+    return;
+  }
+  profileHoverAnchor = anchor;
+  clearTimeout(profileHoverTimer);
+  profileHoverTimer = setTimeout(() => {
+    showProfileHoverCard(anchor.dataset.profileUid, anchor).catch(error =>
+      console.warn("Could not show profile preview:", error)
+    );
+  }, 360);
+});
+
+document.addEventListener("pointerout", event => {
+  const anchor = event.target.closest?.("[data-profile-uid]");
+  if (!anchor) return;
+  const nextAnchor = event.relatedTarget?.closest?.("[data-profile-uid]");
+  if (
+    anchor.contains(event.relatedTarget) ||
+    (nextAnchor && nextAnchor.dataset.profileUid === anchor.dataset.profileUid) ||
+    event.relatedTarget?.closest?.(".profile-hover-card")
+  ) return;
+  scheduleProfileCardDismiss();
+});
+
+document.addEventListener("focusin", event => {
+  const anchor = event.target.closest?.("[data-profile-uid]");
+  if (!anchor) return;
+  profileHoverAnchor = anchor;
+  clearTimeout(profileHoverTimer);
+  showProfileHoverCard(anchor.dataset.profileUid, anchor).catch(error =>
+    console.warn("Could not show profile preview:", error)
+  );
+});
+
+document.addEventListener("focusout", event => {
+  if (
+    event.target.closest?.("[data-profile-uid]") &&
+    !event.relatedTarget?.closest?.(".profile-hover-card")
+  ) scheduleProfileCardDismiss();
 });
 
 $("user-panel-profile-btn").addEventListener("click", e => {
@@ -1937,7 +3937,59 @@ $("signout-button").addEventListener("click", async () => {
 
 $("members-toggle-btn").addEventListener("click", () => {
   memberListOpen = !memberListOpen;
+  saveDevicePreferences({ ...devicePreferences, memberListOpen });
   renderMemberList();
+});
+
+const sidebarResizeHandle = $("sidebar-resize-handle");
+let resizingSidebarPointer = null;
+const setSidebarWidth = width => {
+  const maxWidth = Math.max(190, Math.min(380, window.innerWidth - 74 - 32 - 300));
+  const clamped = Math.round(Math.min(maxWidth, Math.max(190, width)));
+  document.documentElement.style.setProperty("--sidebar-width", `${clamped}px`);
+  sidebarResizeHandle.setAttribute("aria-valuemin", "190");
+  sidebarResizeHandle.setAttribute("aria-valuemax", String(maxWidth));
+  sidebarResizeHandle.setAttribute("aria-valuenow", String(clamped));
+  return clamped;
+};
+sidebarResizeHandle.addEventListener("pointerdown", event => {
+  if (window.innerWidth <= 780 || (event.pointerType === "mouse" && event.button !== 0)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  resizingSidebarPointer = event.pointerId;
+  sidebarResizeHandle.setPointerCapture?.(event.pointerId);
+  document.body.classList.add("resizing-sidebar");
+});
+sidebarResizeHandle.addEventListener("pointermove", event => {
+  if (event.pointerId !== resizingSidebarPointer) return;
+  setSidebarWidth(event.clientX - $("nav-sidebar").getBoundingClientRect().left);
+});
+const finishSidebarResize = event => {
+  if (event.pointerId !== resizingSidebarPointer) return;
+  resizingSidebarPointer = null;
+  document.body.classList.remove("resizing-sidebar");
+  const width = Number.parseInt(
+    getComputedStyle(document.documentElement).getPropertyValue("--sidebar-width"),
+    10
+  );
+  saveDevicePreferences({ ...devicePreferences, sidebarWidth: width });
+};
+sidebarResizeHandle.addEventListener("pointerup", finishSidebarResize);
+sidebarResizeHandle.addEventListener("pointercancel", finishSidebarResize);
+sidebarResizeHandle.addEventListener("keydown", event => {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  const current = Number.parseInt(
+    getComputedStyle(document.documentElement).getPropertyValue("--sidebar-width"),
+    10
+  );
+  const next = event.key === "Home"
+    ? 190
+    : event.key === "End"
+      ? 380
+      : current + (event.key === "ArrowRight" ? 16 : -16);
+  const width = setSidebarWidth(next);
+  saveDevicePreferences({ ...devicePreferences, sidebarWidth: width });
 });
 
 $("pinned-btn").addEventListener("click", e => {
@@ -1948,7 +4000,36 @@ $("close-pins-btn").addEventListener("click", () => $("pins-popover").classList.
 
 $("channel-search-input").addEventListener("input", e => {
   messageSearchQuery = e.target.value;
+  $("clear-search-btn").classList.toggle("hidden", !messageSearchQuery);
   renderMessages();
+});
+$("clear-search-btn").addEventListener("click", () => {
+  $("channel-search-input").value = "";
+  messageSearchQuery = "";
+  $("clear-search-btn").classList.add("hidden");
+  renderMessages();
+  $("channel-search-input").focus();
+});
+const saveMessagesBtn = $("saved-messages-btn");
+saveMessagesBtn.addEventListener("click", event => {
+  event.stopPropagation();
+  renderSavedMessages();
+  $("saved-messages-popover").classList.toggle("hidden");
+});
+$("close-saved-messages-btn").addEventListener("click", () =>
+  $("saved-messages-popover").classList.add("hidden")
+);
+$("jump-to-latest-btn").addEventListener("click", () => {
+  $("messages").scrollTop = $("messages").scrollHeight;
+  markCurrentMessagesRead();
+});
+$("messages").addEventListener("scroll", () => {
+  const element = $("messages");
+  updateJumpToLatestButton();
+  if (element.scrollHeight - element.scrollTop - element.clientHeight < 80 && messageUnreadCount) {
+    markCurrentMessagesRead();
+    renderMessages();
+  }
 });
 
 $("cancel-reply-btn").addEventListener("click", () => {
@@ -1959,6 +4040,7 @@ $("cancel-reply-btn").addEventListener("click", () => {
 $("cancel-attach-btn").addEventListener("click", () => {
   pendingImageURL = "";
   renderAttachPreview();
+  saveDraft();
 });
 
 $("attach-image-btn").addEventListener("click", () => {
@@ -1981,6 +4063,7 @@ $("attach-image-btn").addEventListener("click", () => {
       try {
         pendingImageURL = validateImageUrl(input.value);
         renderAttachPreview();
+        saveDraft();
         close();
       } catch (err) {
         showError(err, "Invalid URL");
@@ -2005,9 +4088,12 @@ $("message-input").addEventListener("keydown", e => {
 });
 
 $("message-input").addEventListener("input", () => {
+  draftRestoreGeneration += 1;
   const el = $("message-input");
   el.style.height = "auto";
   el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  updateCharacterCounter();
+  saveDraft();
 
   const target = activeTarget();
   if (!target || !profile) return;
@@ -2021,28 +4107,53 @@ $("message-input").addEventListener("input", () => {
 $("message-form").addEventListener("submit", async e => {
   e.preventDefault();
   const target = activeTarget();
-  if (!target) return;
+  if (!target || sendingMessage) return;
   const input = $("message-input");
   const text = input.value;
+  const imageURL = pendingImageURL;
+  const submittedReply = replyToMessage;
   if (!text.trim() && !pendingImageURL) return;
 
+  sendingMessage = true;
   $("send-button").disabled = true;
   try {
     await sendMessage(target, { ...profile, uid: currentUser.uid }, {
       text,
-      replyTo: replyToMessage,
-      imageURL: pendingImageURL
+      replyTo: submittedReply,
+      imageURL
     });
-    input.value = "";
-    input.style.height = "auto";
-    replyToMessage = null;
-    pendingImageURL = "";
-    renderReplyBanner();
-    renderAttachPreview();
+    const visibleTarget = activeTarget();
+    const sameTarget = visibleTarget &&
+      targetPreferenceKey(visibleTarget) === targetPreferenceKey(target);
+    if (sameTarget) {
+      const composerMatchesSubmission =
+        input.value === text &&
+        pendingImageURL === imageURL &&
+        (replyToMessage?.id || null) === (submittedReply?.id || null);
+      if (composerMatchesSubmission) {
+        input.value = "";
+        input.style.height = "auto";
+        replyToMessage = null;
+        pendingImageURL = "";
+        renderReplyBanner();
+        renderAttachPreview();
+        updateCharacterCounter();
+      }
+      saveDraft(target);
+    }
     setTyping(target, { ...profile, uid: currentUser.uid }, false).catch(() => {});
   } catch (err) {
+    failedSend = {
+      target,
+      targetKey: targetPreferenceKey(target),
+      messageId: err?.messageId || globalThis.crypto?.randomUUID?.() ||
+        `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      payload: { text, replyTo: submittedReply, imageURL }
+    };
     showError(err, "Message was not sent");
+    renderMessages();
   } finally {
+    sendingMessage = false;
     $("send-button").disabled = false;
     input.focus();
   }
@@ -2070,12 +4181,14 @@ $("people-search").addEventListener("input", e => {
         usersCache.set(person.uid, person);
         const card = document.createElement("button");
         card.className = "person-card";
+        card.dataset.profileUid = person.uid;
         const wrap = document.createElement("div");
         wrap.className = "avatar-status-wrap";
         const img = document.createElement("img");
         img.className = "avatar";
         img.src = avatar(person);
         img.alt = "";
+        img.tabIndex = 0;
         const dot = document.createElement("span");
         dot.className = `status-dot ${effectiveStatus(person)}`;
         wrap.append(img, dot);
@@ -2121,6 +4234,10 @@ document.addEventListener("click", e => {
   if (!e.target.closest("#pins-popover") && !e.target.closest("#pinned-btn")) {
     $("pins-popover").classList.add("hidden");
   }
+  if (!e.target.closest("#saved-messages-popover") && !e.target.closest("#saved-messages-btn")) {
+    $("saved-messages-popover").classList.add("hidden");
+  }
+  if (!e.target.closest(".message-context-menu")) closeMessageContextMenu();
 });
 
 // ===== Calls =====
@@ -2182,7 +4299,14 @@ window.addEventListener("orbit:call-ended", () => {
 });
 window.addEventListener("orbit:call-error", e => showError(e.detail, "Call error"));
 
-function showIncomingCallCard(call) {
+function showIncomingCallCard(call, removedCallId) {
+  if (!call) {
+    if (activeIncomingCall?.id === removedCallId) {
+      activeIncomingCall = null;
+      $("incoming-call-card").classList.add("hidden");
+    }
+    return;
+  }
   activeIncomingCall = call;
   $("incoming-call-avatar").src = call.callerPhoto || fallbackAvatar(call.callerName || "U");
   $("incoming-call-name").textContent = call.callerName || "Someone";
@@ -2199,6 +4323,7 @@ $("accept-call-btn").addEventListener("click", async () => {
     await acceptCall(call);
     showCallOverlay(!!call.video, call.callerName, call.callerPhoto || fallbackAvatar(call.callerName || "U"));
   } catch (err) {
+    showIncomingCallCard(call);
     showError(err, "Could not accept call");
   }
 });
@@ -2214,7 +4339,7 @@ $("decline-call-btn").addEventListener("click", async () => {
 // ===== Auth & Bootstrap =====
 onAuthStateChanged(auth, async user => {
   if (!user) {
-    location.replace("./login.html");
+    location.replace(createPageRouteUrl(location.href, "login.html"));
     return;
   }
   if (!isFirebaseConfigured) {
@@ -2225,8 +4350,26 @@ onAuthStateChanged(auth, async user => {
     await persistenceReady;
     currentUser = user;
     profile = await ensureUserProfile(user);
+    devicePreferences = readDevicePreferences(user.uid);
+    privatePreferences = normalizePrivatePreferences(DEFAULT_PRIVATE_PREFERENCES);
+    privateEntries = [];
+    privateDataLoaded = false;
+    privatePreferencesDirty = false;
+    pendingPrivatePreferencePatches = [];
+    draftCache.clear();
+    pendingDraftWrites.forEach(pending => clearTimeout(pending.timer));
+    pendingDraftWrites.clear();
+    applyDevicePreferences();
+    applyTheme(document.documentElement, profile);
     usersCache.set(user.uid, profile);
     renderMyPanel();
+
+    if (privateDataUnsub) privateDataUnsub();
+    privateDataUnsub = subscribePrivateData(
+      user.uid,
+      onPrivateDataSnapshot,
+      err => showError(err, "Could not load your private preferences and saved data")
+    );
 
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
@@ -2238,12 +4381,16 @@ onAuthStateChanged(auth, async user => {
       user.uid,
       items => {
         servers = items;
+        openPendingMessagePermalink("channel");
         if (activeServer) {
           const updated = servers.find(s => s.id === activeServer.id);
           if (updated) {
             activeServer = updated;
             $("active-server-name").textContent = updated.name;
+            $("active-server-count").textContent = `${updated.memberIds?.length || 0} members`;
+            renderChannels();
             renderMemberList();
+            renderMessages();
           } else {
             openHome();
           }
@@ -2260,8 +4407,38 @@ onAuthStateChanged(auth, async user => {
         conversations = items;
         const peerIds = [...new Set(items.flatMap(c => c.participantIds).filter(id => id !== user.uid))];
         await getUsersByIds(peerIds, usersCache);
+        if (conversationSnapshotLoaded) {
+          items.forEach(conversation => {
+            const previous = previousConversationMessages.get(conversation.id);
+            const updatedAt = conversation.updatedAt?.toMillis?.() || 0;
+            if (
+              previous &&
+              updatedAt > previous.updatedAt &&
+              conversation.lastSenderId !== user.uid &&
+              conversation.lastMessage !== previous.lastMessage &&
+              !(viewMode === "dm" && activeConversation?.id === conversation.id)
+            ) {
+              notifyIncomingMessage({
+                text: conversation.lastMessage || "New message",
+                senderId: conversation.lastSenderId,
+                senderDisplayName:
+                  usersCache.get(conversation.lastSenderId)?.displayName || "New message"
+              }, { kind: "dm", id: conversation.id });
+            }
+          });
+        }
+        previousConversationMessages = new Map(items.map(conversation => [
+          conversation.id,
+          {
+            updatedAt: conversation.updatedAt?.toMillis?.() || 0,
+            lastMessage: conversation.lastMessage || "",
+            lastSenderId: conversation.lastSenderId || ""
+          }
+        ]));
+        conversationSnapshotLoaded = true;
         renderConversationList();
         renderServerRail();
+        openPendingMessagePermalink("dm");
         if (activeConversation) {
           const updated = conversations.find(c => c.id === activeConversation.id);
           if (updated) activeConversation = updated;
@@ -2269,6 +4446,23 @@ onAuthStateChanged(auth, async user => {
       },
       err => showError(err, "Could not load conversations")
     );
+
+    if (friendRequestsUnsub) friendRequestsUnsub();
+    friendRequestsUnsub = subscribeFriendRequests(
+      user.uid,
+      items => {
+        friendRequests = items;
+        const pendingCount = items.filter(item =>
+          item.direction === "received" && item.status === "pending"
+        ).length;
+        const badge = $("friend-request-badge");
+        badge.textContent = pendingCount > 99 ? "99+" : String(pendingCount);
+        badge.classList.toggle("hidden", pendingCount === 0);
+      },
+      err => showError(err, "Could not load friend requests")
+    );
+
+    updateConnectivityIndicator();
 
     if (incomingUnsub) incomingUnsub();
     incomingUnsub = watchIncomingCalls(
@@ -2282,6 +4476,8 @@ onAuthStateChanged(auth, async user => {
 });
 
 window.addEventListener("beforeunload", () => {
+  saveDraft(currentTarget(), true);
+  if (privatePreferencesDirty) savePrivatePreferences(privatePreferences, true);
   if (connectedVoice && currentUser) {
     leaveVoiceChannel(connectedVoice.serverId, connectedVoice.channelId, currentUser.uid).catch(() => {});
   }

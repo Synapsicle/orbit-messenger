@@ -7,6 +7,7 @@ import {
   updateProfile as updateAuthProfile,
   onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+import { createPageRouteUrl } from "./message-links.mjs";
 
 const $ = id => document.getElementById(id);
 let mode = "login";
@@ -80,7 +81,7 @@ $("auth-form").addEventListener("submit", async event => {
       if (displayName) await updateAuthProfile(credential.user, { displayName });
     }
     await ensureUserProfile(credential.user);
-    location.href = "./index.html";
+    location.href = createPageRouteUrl(location.href, "index.html");
   } catch (error) {
     console.error("Authentication failed:", error);
     showError(friendly(error));
@@ -99,7 +100,7 @@ $("google-button").addEventListener("click", async () => {
     }
     const credential = await signInWithPopup(auth, googleProvider);
     await ensureUserProfile(credential.user);
-    location.href = "./index.html";
+    location.href = createPageRouteUrl(location.href, "index.html");
   } catch (error) {
     console.error("Google sign-in failed:", error);
     showError(friendly(error));
@@ -109,7 +110,7 @@ $("google-button").addEventListener("click", async () => {
 });
 
 onAuthStateChanged(auth, user => {
-  if (user) location.replace("./index.html");
+  if (user) location.replace(createPageRouteUrl(location.href, "index.html"));
 });
 
 if (!isFirebaseConfigured) {

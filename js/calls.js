@@ -10,8 +10,9 @@ import {
   where,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+import { createCandidateBuffer } from "./call-candidates.mjs";
 
-const DEFAULT_ICE = [
+const DEFAULT_ICE_SERVERS = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" }
 ];
@@ -22,6 +23,8 @@ let activeCallId = null;
 let candidateUnsubs = [];
 let callUnsub = null;
 let remoteStream = null;
+let localCandidateBuffer = null;
+let pendingRemoteCandidates = [];
 let micMuted = false;
 let cameraOff = false;
 
@@ -29,10 +32,6 @@ const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { deta
 const callRef = id => doc(db, "calls", id);
 const addCandidate = (id, side, candidate) =>
   addDoc(collection(db, "calls", id, `${side}Candidates`), candidate.toJSON());
-
-export function configureTurnServers(turnServers = []) {
-  window.orbitIceServers = [...DEFAULT_ICE, ...turnServers];
-}
 
 export function currentCallId() {
   return activeCallId;
@@ -67,7 +66,9 @@ export function toggleCamera() {
 }
 
 function attachTrackHandler() {
-  pc.ontrack = event => {
+  const connection = pc;
+  connection.ontrack = event => {
+    if (!remoteStream) return;
     const incoming = event.streams?.[0];
     if (incoming) {
       incoming.getTracks().forEach(track => {
@@ -82,60 +83,118 @@ function attachTrackHandler() {
   };
 }
 
-export async function startCall({ conversationId, caller, callee, video = false }) {
-  if (activeCallId) throw new Error("You are already in a call.");
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
-  localStream = stream;
-  micMuted = false;
-  cameraOff = !video;
-
-  pc = new RTCPeerConnection({ iceServers: window.orbitIceServers || DEFAULT_ICE });
-  remoteStream = new MediaStream();
-  stream.getTracks().forEach(track => pc.addTrack(track, stream));
-  attachTrackHandler();
-
-  const ref = doc(collection(db, "calls"));
-  activeCallId = ref.id;
-
-  pc.onicecandidate = event => {
-    if (event.candidate && activeCallId) {
-      addCandidate(activeCallId, "caller", event.candidate).catch(err =>
-        emit("orbit:call-error", err)
+function attachConnectionHandler(video) {
+  const connection = pc;
+  connection.onconnectionstatechange = () => {
+    if (pc !== connection) return;
+    if (connection.connectionState === "connected") {
+      emit("orbit:call-state", {
+        status: video ? "Video Connected" : "Voice Connected",
+        video
+      });
+    } else if (connection.connectionState === "disconnected") {
+      emit("orbit:call-state", { status: "Reconnecting…", video });
+    } else if (connection.connectionState === "failed") {
+      emit(
+        "orbit:call-error",
+        new Error("The call could not connect. A TURN server may be required for this network.")
       );
     }
   };
+}
 
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
+async function addRemoteCandidate(candidate) {
+  if (!pc) return;
+  if (!pc.remoteDescription) {
+    pendingRemoteCandidates.push(candidate);
+    return;
+  }
+  try {
+    await pc.addIceCandidate(candidate);
+  } catch (error) {
+    emit("orbit:call-error", error);
+  }
+}
 
-  await setDoc(ref, {
-    conversationId,
-    callerId: caller.uid,
-    callerName: caller.displayName || caller.username || "User",
-    callerPhoto: caller.photoURL || "",
-    calleeId: callee.uid,
-    calleeName: callee.displayName || callee.username || "User",
-    video: !!video,
-    offer: { type: offer.type, sdp: offer.sdp },
-    status: "ringing",
-    createdAt: serverTimestamp()
-  });
+async function flushRemoteCandidates() {
+  const candidates = pendingRemoteCandidates.splice(0);
+  for (const candidate of candidates) await addRemoteCandidate(candidate);
+}
 
-  watchCandidates(ref.id, "callee", candidate =>
-    pc?.addIceCandidate(candidate).catch(err => emit("orbit:call-error", err))
+export async function startCall({ conversationId, caller, callee, video = false }) {
+  if (activeCallId) throw new Error("You are already in a call.");
+  const ref = doc(collection(db, "calls"));
+  activeCallId = ref.id;
+  pendingRemoteCandidates = [];
+  localCandidateBuffer = createCandidateBuffer(candidate =>
+    addCandidate(ref.id, "caller", candidate).catch(err => emit("orbit:call-error", err))
   );
-  emit("orbit:local-stream", localStream);
-  emit("orbit:call-state", { status: "Ringing…", video: !!video, peerName: callee.displayName || callee.username });
-  watchCall(ref.id);
-  return ref.id;
+  const candidateBuffer = localCandidateBuffer;
+  let callDocumentCreated = false;
+
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+    micMuted = false;
+    cameraOff = !video;
+
+    pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+    remoteStream = new MediaStream();
+    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+    attachTrackHandler();
+    attachConnectionHandler(!!video);
+    pc.onicecandidate = event => {
+      if (event.candidate && activeCallId === ref.id) {
+        candidateBuffer.add(event.candidate);
+      }
+    };
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    await setDoc(ref, {
+      conversationId,
+      callerId: caller.uid,
+      callerName: caller.displayName || caller.username || "User",
+      callerPhoto: caller.photoURL || "",
+      calleeId: callee.uid,
+      calleeName: callee.displayName || callee.username || "User",
+      video: !!video,
+      offer: { type: offer.type, sdp: offer.sdp },
+      status: "ringing",
+      createdAt: serverTimestamp()
+    });
+    callDocumentCreated = true;
+    await localCandidateBuffer.flush();
+
+    watchCandidates(ref.id, "callee", addRemoteCandidate);
+    emit("orbit:local-stream", localStream);
+    emit("orbit:call-state", {
+      status: "Ringing…",
+      video: !!video,
+      peerName: callee.displayName || callee.username
+    });
+    watchCall(ref.id);
+    return ref.id;
+  } catch (error) {
+    if (callDocumentCreated) {
+      await updateDoc(callRef(ref.id), { status: "ended" }).catch(err =>
+        emit("orbit:call-error", err)
+      );
+    }
+    await cleanup(false, "failed");
+    throw error;
+  }
 }
 
 function watchCandidates(id, side, callback) {
+  const connection = pc;
   const unsub = onSnapshot(
     collection(db, "calls", id, `${side}Candidates`),
     snap =>
       snap.docChanges().forEach(change => {
-        if (change.type === "added") callback(new RTCIceCandidate(change.doc.data()));
+        if (change.type === "added" && activeCallId === id && pc === connection) {
+          callback(new RTCIceCandidate(change.doc.data()));
+        }
       }),
     err => emit("orbit:call-error", err)
   );
@@ -146,24 +205,35 @@ function watchCall(id) {
   callUnsub = onSnapshot(
     callRef(id),
     async snap => {
-      if (!snap.exists()) return;
-      const data = snap.data();
-      if (data.status === "accepted" && data.answer && pc && !pc.currentRemoteDescription) {
-        await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+      if (!snap.exists() || activeCallId !== id) return;
+      try {
+        const data = snap.data();
+        if (data.status === "accepted" && data.answer && pc && !pc.currentRemoteDescription) {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+          await flushRemoteCandidates();
+        }
+        if (data.status === "declined" || data.status === "ended") {
+          await cleanup(false, data.status);
+          return;
+        }
+        emit("orbit:call-state", {
+          status:
+            data.status === "accepted"
+              ? "Connecting…"
+              : data.status === "ringing"
+              ? "Ringing…"
+              : data.status,
+          video: !!data.video
+        });
+      } catch (error) {
+        emit("orbit:call-error", error);
+        if (activeCallId === id) {
+          await updateDoc(callRef(id), { status: "ended" }).catch(err =>
+            emit("orbit:call-error", err)
+          );
+          await cleanup(false, "failed");
+        }
       }
-      if (data.status === "declined" || data.status === "ended") {
-        await cleanup(false, data.status);
-        return;
-      }
-      emit("orbit:call-state", {
-        status:
-          data.status === "accepted"
-            ? "Voice Connected"
-            : data.status === "ringing"
-            ? "Ringing…"
-            : data.status,
-        video: !!data.video
-      });
     },
     err => emit("orbit:call-error", err)
   );
@@ -175,6 +245,7 @@ export function watchIncomingCalls(uid, callback, onError) {
     snap => {
       snap.docChanges().forEach(change => {
         if (change.type === "added") callback({ id: change.doc.id, ...change.doc.data() });
+        if (change.type === "removed") callback(null, change.doc.id);
       });
     },
     onError
@@ -186,36 +257,56 @@ export async function acceptCall(call) {
   activeCallId = call.id;
   micMuted = false;
   cameraOff = !call.video;
+  pendingRemoteCandidates = [];
+  localCandidateBuffer = createCandidateBuffer(
+    candidate =>
+      addCandidate(call.id, "callee", candidate).catch(err => emit("orbit:call-error", err)),
+    true
+  );
+  const candidateBuffer = localCandidateBuffer;
+  let callWasAccepted = false;
 
-  localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: !!call.video });
-  pc = new RTCPeerConnection({ iceServers: window.orbitIceServers || DEFAULT_ICE });
-  remoteStream = new MediaStream();
-  localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
-  attachTrackHandler();
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: !!call.video });
+    pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+    remoteStream = new MediaStream();
+    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+    attachTrackHandler();
+    attachConnectionHandler(!!call.video);
+    pc.onicecandidate = event => {
+      if (event.candidate && activeCallId === call.id) {
+        candidateBuffer.add(event.candidate);
+      }
+    };
 
-  pc.onicecandidate = event => {
-    if (event.candidate) {
-      addCandidate(call.id, "callee", event.candidate).catch(err =>
+    await pc.setRemoteDescription(new RTCSessionDescription(call.offer));
+    await flushRemoteCandidates();
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await updateDoc(callRef(call.id), {
+      answer: { type: answer.type, sdp: answer.sdp },
+      status: "accepted"
+    });
+    callWasAccepted = true;
+
+    watchCandidates(call.id, "caller", addRemoteCandidate);
+    watchCall(call.id);
+    emit("orbit:local-stream", localStream);
+    emit("orbit:remote-stream", remoteStream);
+    emit("orbit:call-state", {
+      status: "Connecting…",
+      video: !!call.video,
+      peerName: call.callerName
+    });
+  } catch (error) {
+    if (callWasAccepted) {
+      await updateDoc(callRef(call.id), { status: "ended" }).catch(err =>
         emit("orbit:call-error", err)
       );
     }
-  };
-
-  await pc.setRemoteDescription(new RTCSessionDescription(call.offer));
-  const answer = await pc.createAnswer();
-  await pc.setLocalDescription(answer);
-  await updateDoc(callRef(call.id), {
-    answer: { type: answer.type, sdp: answer.sdp },
-    status: "accepted"
-  });
-
-  watchCandidates(call.id, "caller", candidate =>
-    pc?.addIceCandidate(candidate).catch(err => emit("orbit:call-error", err))
-  );
-  watchCall(call.id);
-  emit("orbit:local-stream", localStream);
-  emit("orbit:remote-stream", remoteStream);
-  emit("orbit:call-state", { status: "Connecting…", video: !!call.video, peerName: call.callerName });
+    await cleanup(false, "failed");
+    throw error;
+  }
 }
 
 export async function declineCall(call) {
@@ -227,7 +318,7 @@ export async function endCall() {
     try {
       await updateDoc(callRef(activeCallId), { status: "ended" });
     } catch (error) {
-      console.error("Could not update call status:", error);
+      emit("orbit:call-error", error);
     }
   }
   await cleanup(true, "ended");
@@ -236,6 +327,9 @@ export async function endCall() {
 async function cleanup(notify, reason = "ended") {
   candidateUnsubs.forEach(unsub => unsub());
   candidateUnsubs = [];
+  localCandidateBuffer?.clear();
+  localCandidateBuffer = null;
+  pendingRemoteCandidates = [];
   if (callUnsub) callUnsub();
   callUnsub = null;
   pc?.close();
