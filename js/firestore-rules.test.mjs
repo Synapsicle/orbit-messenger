@@ -46,7 +46,7 @@ test("reaction rules permit only one picker emoji and the caller's own toggle", 
 test("server pin updates require manageMessages while participant DM pins remain available", () => {
   assert.match(
     compactRules,
-    /allow update: if isServerMember\(serverId\) && \(isValidMessageUpdate\(\) \|\| \(hasServerPermission\(serverId, 'manageMessages'\) && isValidMessagePinUpdate\(\)\)\);/
+    /allow update: if isServerMember\(serverId\) && \(\(!isServerMuted\(serverId, request\.auth\.uid\) && isValidMessageUpdate\(\)\) \|\| \(hasServerPermission\(serverId, 'manageMessages'\) && isValidMessagePinUpdate\(\)\)\);/
   );
   assert.match(
     compactRules,
