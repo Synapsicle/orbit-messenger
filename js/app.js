@@ -108,6 +108,7 @@ import {
   acceptCall,
   declineCall,
   endCall,
+  currentCallId,
   toggleMic,
   toggleCamera
 } from "./calls.js";
@@ -4580,6 +4581,7 @@ $("mic-toggle-btn").addEventListener("click", () => {
 $("deafen-toggle-btn").addEventListener("click", () => {
   isLocalDeafened = !isLocalDeafened;
   $("deafen-toggle-btn").classList.toggle("active-danger", isLocalDeafened);
+  if ($("remote-audio")) $("remote-audio").muted = isLocalDeafened;
   toast(isLocalDeafened ? "Audio deafened." : "Audio undeafened.");
 });
 
@@ -5070,16 +5072,54 @@ $("hangup-btn").addEventListener("click", () =>
   endCall().catch(err => showError(err, "Could not end call"))
 );
 
-window.addEventListener("orbit:local-stream", e => { $("local-video").srcObject = e.detail; });
-window.addEventListener("orbit:remote-stream", e => { $("remote-video").srcObject = e.detail; });
+async function playRemoteCallMedia() {
+  const remoteAudio = $("remote-audio");
+  const remoteVideo = $("remote-video");
+  const enableAudioBtn = $("enable-call-audio-btn");
+  if (remoteVideo?.srcObject) {
+    remoteVideo.play().catch(() => {});
+  }
+  if (!remoteAudio?.srcObject) return;
+  remoteAudio.muted = isLocalDeafened;
+  try {
+    await remoteAudio.play();
+    enableAudioBtn?.classList.add("hidden");
+  } catch (err) {
+    console.warn("[Orbit] Remote audio autoplay blocked:", err);
+    enableAudioBtn?.classList.remove("hidden");
+  }
+}
+
+$("enable-call-audio-btn")?.addEventListener("click", () => {
+  playRemoteCallMedia();
+});
+
+window.addEventListener("orbit:local-stream", e => {
+  const localVideo = $("local-video");
+  localVideo.srcObject = e.detail;
+  localVideo.play().catch(() => {});
+});
+window.addEventListener("orbit:remote-stream", e => {
+  const stream = e.detail;
+  const remoteAudio = $("remote-audio");
+  const remoteVideo = $("remote-video");
+  if (remoteAudio) {
+    remoteAudio.srcObject = stream;
+    remoteAudio.muted = isLocalDeafened;
+  }
+  remoteVideo.srcObject = stream;
+  playRemoteCallMedia();
+});
 window.addEventListener("orbit:call-state", e => {
   $("call-status").textContent = e.detail.status;
   showCallOverlay(!!e.detail.video, e.detail.peerName);
 });
 window.addEventListener("orbit:call-ended", () => {
   $("call-overlay").classList.add("hidden");
+  $("enable-call-audio-btn")?.classList.add("hidden");
   $("local-video").srcObject = null;
   $("remote-video").srcObject = null;
+  if ($("remote-audio")) $("remote-audio").srcObject = null;
   $("call-mute-btn").classList.remove("active-off");
   $("call-cam-btn").classList.remove("active-off");
 });
@@ -5109,7 +5149,9 @@ $("accept-call-btn").addEventListener("click", async () => {
     await acceptCall(call);
     showCallOverlay(!!call.video, call.callerName, call.callerPhoto || fallbackAvatar(call.callerName || "U"));
   } catch (err) {
-    showIncomingCallCard(call);
+    if (err?.code !== "permission-denied" && err?.code !== "not-found") {
+      showIncomingCallCard(call);
+    }
     showError(err, "Could not accept call");
   }
 });
@@ -5259,6 +5301,7 @@ onAuthStateChanged(auth, async user => {
 window.addEventListener("beforeunload", () => {
   saveDraft(currentTarget(), true);
   if (privatePreferencesDirty) savePrivatePreferences(privatePreferences, true);
+  if (currentCallId()) endCall().catch(() => {});
   if (connectedVoice && currentUser) {
     leaveVoiceChannel(connectedVoice.serverId, connectedVoice.channelId, currentUser.uid).catch(() => {});
   }

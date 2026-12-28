@@ -397,7 +397,8 @@
         <span id="call-status">Connecting…</span>
       </div>
       <div class="video-stage">
-        <video id="remote-video" autoplay playsinline></video>
+        <audio id="remote-audio" autoplay playsinline></audio>
+        <video id="remote-video" autoplay playsinline muted></video>
         <video id="local-video" autoplay muted playsinline></video>
         <div id="audio-call-avatar" class="audio-call-avatar">
           <img id="audio-call-img" class="avatar xl" alt="">
@@ -405,6 +406,7 @@
         </div>
       </div>
       <div class="call-controls">
+        <button id="enable-call-audio-btn" class="btn btn-primary hidden" type="button">Enable Audio</button>
         <button id="call-mute-btn" class="call-round-btn neutral" title="Mute / Unmute">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
         </button>
