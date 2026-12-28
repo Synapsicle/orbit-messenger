@@ -46,7 +46,7 @@ Required Firebase Console setup:
 
 - Create/enable a Firestore database for the selected project.
 - Enable Email/Password sign-in. Google sign-in is optional; if enabled, add the Hosting domain and `localhost` to Authentication's authorized domains.
-- Firebase Hosting, Authentication, and Firestore are available on the Spark plan. TURN relay service is not provisioned; calls use STUN only, so connectivity through restrictive NAT/firewalls is not guaranteed.
+- Firebase Hosting, Authentication, and Firestore are available on the Spark plan. TURN relay service is not provisioned; calls use STUN only, so connectivity through restrictive NAT/firewalls is not guaranteed. You can override ICE servers (for example, to supply TURN) at runtime via `window.ORBIT_ICE_SERVERS`.
 
 Deploy the Firestore rules, the friend-request composite index, and the static app:
 

@@ -10,12 +10,16 @@ import {
   where,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
-import { createCandidateBuffer } from "./call-candidates.mjs";
-
-const DEFAULT_ICE_SERVERS = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" }
-];
+import {
+  CALL_RING_TIMEOUT_MS,
+  clampCallName,
+  createCandidateBuffer,
+  getIceServers,
+  isPeerConnected,
+  isStaleRingingCall,
+  safeCallPhotoUrl,
+  serializeCandidate
+} from "./call-candidates.mjs";
 
 let pc = null;
 let localStream = null;
@@ -25,13 +29,28 @@ let callUnsub = null;
 let remoteStream = null;
 let localCandidateBuffer = null;
 let pendingRemoteCandidates = [];
+let ringTimeoutTimer = null;
 let micMuted = false;
 let cameraOff = false;
+
+function clearRingTimeout() {
+  if (ringTimeoutTimer) {
+    clearTimeout(ringTimeoutTimer);
+    ringTimeoutTimer = null;
+  }
+}
+
+async function acquireLocalMedia(video) {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Calling requires HTTPS (or localhost) and a browser with microphone access.");
+  }
+  return navigator.mediaDevices.getUserMedia({ audio: true, video: !!video });
+}
 
 const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 const callRef = id => doc(db, "calls", id);
 const addCandidate = (id, side, candidate) =>
-  addDoc(collection(db, "calls", id, `${side}Candidates`), candidate.toJSON());
+  addDoc(collection(db, "calls", id, `${side}Candidates`), serializeCandidate(candidate));
 
 export function currentCallId() {
   return activeCallId;
@@ -85,20 +104,32 @@ function attachTrackHandler() {
 
 function attachConnectionHandler(video) {
   const connection = pc;
-  connection.onconnectionstatechange = () => {
-    if (pc !== connection) return;
-    if (connection.connectionState === "connected") {
+  let lastReported = "";
+  const reportState = state => {
+    if (pc !== connection || state === lastReported) return;
+    if (state === "connected" || state === "completed") {
+      lastReported = "connected";
       emit("orbit:call-state", {
         status: video ? "Video Connected" : "Voice Connected",
         video
       });
-    } else if (connection.connectionState === "disconnected") {
+    } else if (state === "disconnected") {
+      lastReported = "disconnected";
       emit("orbit:call-state", { status: "Reconnecting…", video });
-    } else if (connection.connectionState === "failed") {
+    } else if (state === "failed") {
+      lastReported = "failed";
+      emit("orbit:call-state", { status: "Connection failed", video });
       emit(
         "orbit:call-error",
         new Error("The call could not connect. A TURN server may be required for this network.")
       );
+    }
+  };
+  connection.onconnectionstatechange = () => reportState(connection.connectionState);
+  connection.oniceconnectionstatechange = () => {
+    const iceState = connection.iceConnectionState;
+    if (iceState === "connected" || iceState === "completed" || iceState === "disconnected" || iceState === "failed") {
+      reportState(iceState);
     }
   };
 }
@@ -133,11 +164,11 @@ export async function startCall({ conversationId, caller, callee, video = false 
   let callDocumentCreated = false;
 
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+    localStream = await acquireLocalMedia(video);
     micMuted = false;
     cameraOff = !video;
 
-    pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+    pc = new RTCPeerConnection({ iceServers: getIceServers() });
     remoteStream = new MediaStream();
     localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
     attachTrackHandler();
@@ -154,10 +185,10 @@ export async function startCall({ conversationId, caller, callee, video = false 
     await setDoc(ref, {
       conversationId,
       callerId: caller.uid,
-      callerName: caller.displayName || caller.username || "User",
-      callerPhoto: caller.photoURL || "",
+      callerName: clampCallName(caller.displayName || caller.username),
+      callerPhoto: safeCallPhotoUrl(caller.photoURL),
       calleeId: callee.uid,
-      calleeName: callee.displayName || callee.username || "User",
+      calleeName: clampCallName(callee.displayName || callee.username),
       video: !!video,
       offer: { type: offer.type, sdp: offer.sdp },
       status: "ringing",
@@ -174,6 +205,16 @@ export async function startCall({ conversationId, caller, callee, video = false 
       peerName: callee.displayName || callee.username
     });
     watchCall(ref.id);
+    clearRingTimeout();
+    ringTimeoutTimer = setTimeout(async () => {
+      if (activeCallId !== ref.id) return;
+      ringTimeoutTimer = null;
+      await updateDoc(callRef(ref.id), { status: "ended" }).catch(err =>
+        emit("orbit:call-error", err)
+      );
+      await cleanup(false, "timeout");
+      emit("orbit:call-error", new Error("No answer — call timed out."));
+    }, CALL_RING_TIMEOUT_MS);
     return ref.id;
   } catch (error) {
     if (callDocumentCreated) {
@@ -193,7 +234,8 @@ function watchCandidates(id, side, callback) {
     snap =>
       snap.docChanges().forEach(change => {
         if (change.type === "added" && activeCallId === id && pc === connection) {
-          callback(new RTCIceCandidate(change.doc.data()));
+          const data = change.doc.data();
+          if (data?.candidate) callback(new RTCIceCandidate(data));
         }
       }),
     err => emit("orbit:call-error", err)
@@ -208,14 +250,18 @@ function watchCall(id) {
       if (!snap.exists() || activeCallId !== id) return;
       try {
         const data = snap.data();
-        if (data.status === "accepted" && data.answer && pc && !pc.currentRemoteDescription) {
-          await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
-          await flushRemoteCandidates();
+        if (data.status === "accepted") {
+          clearRingTimeout();
+          if (data.answer && pc && !pc.currentRemoteDescription) {
+            await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+            await flushRemoteCandidates();
+          }
         }
         if (data.status === "declined" || data.status === "ended") {
           await cleanup(false, data.status);
           return;
         }
+        if (isPeerConnected(pc)) return;
         emit("orbit:call-state", {
           status:
             data.status === "accepted"
@@ -244,7 +290,10 @@ export function watchIncomingCalls(uid, callback, onError) {
     query(collection(db, "calls"), where("calleeId", "==", uid), where("status", "==", "ringing")),
     snap => {
       snap.docChanges().forEach(change => {
-        if (change.type === "added") callback({ id: change.doc.id, ...change.doc.data() });
+        if (change.type === "added") {
+          const call = { id: change.doc.id, ...change.doc.data() };
+          if (!isStaleRingingCall(call)) callback(call);
+        }
         if (change.type === "removed") callback(null, change.doc.id);
       });
     },
@@ -258,17 +307,15 @@ export async function acceptCall(call) {
   micMuted = false;
   cameraOff = !call.video;
   pendingRemoteCandidates = [];
-  localCandidateBuffer = createCandidateBuffer(
-    candidate =>
-      addCandidate(call.id, "callee", candidate).catch(err => emit("orbit:call-error", err)),
-    true
+  localCandidateBuffer = createCandidateBuffer(candidate =>
+    addCandidate(call.id, "callee", candidate).catch(err => emit("orbit:call-error", err))
   );
   const candidateBuffer = localCandidateBuffer;
   let callWasAccepted = false;
 
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: !!call.video });
-    pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+    localStream = await acquireLocalMedia(call.video);
+    pc = new RTCPeerConnection({ iceServers: getIceServers() });
     remoteStream = new MediaStream();
     localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
     attachTrackHandler();
@@ -288,6 +335,7 @@ export async function acceptCall(call) {
       status: "accepted"
     });
     callWasAccepted = true;
+    await localCandidateBuffer.flush();
 
     watchCandidates(call.id, "caller", addRemoteCandidate);
     watchCall(call.id);
@@ -325,6 +373,7 @@ export async function endCall() {
 }
 
 async function cleanup(notify, reason = "ended") {
+  clearRingTimeout();
   candidateUnsubs.forEach(unsub => unsub());
   candidateUnsubs = [];
   localCandidateBuffer?.clear();
