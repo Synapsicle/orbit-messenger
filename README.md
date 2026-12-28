@@ -22,7 +22,7 @@ A Discord-inspired real-time messaging app built with vanilla HTML/CSS/ES module
   - Friend requests, quick switching among recent chats/channels, mention badges, and per-conversation notification mutes.
   - Real-time 1-to-1 WebRTC audio/video calling with an incoming call card (Accept/Decline), mute, and camera toggle. Calls use public STUN servers; restrictive networks may require TURN, which is intentionally not bundled.
 - **Appearance**:
-  - Choose Dark, Light, or Midnight themes, or build a custom palette; theme preferences are saved with your profile.
+  - Choose from Orbit Dark, Light, Midnight, Aurora, Sunset, Forest, Ocean, and Sakura themes, or build a custom palette in the revamped settings center; theme preferences are saved with your profile.
   - Per-device text size, compact/comfortable density, favorite channels/people, channel sorting, resizable sidebar, and remembered member-list state.
   - Optional, user-initiated ambient synth audio with a volume control; playback is generated locally and off by default.
 - **Notifications & Profiles**:

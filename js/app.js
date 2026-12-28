@@ -77,7 +77,7 @@ import {
   createGroupConversation
 } from "./messages.js";
 import { getUsersByIds, changeGroupMembers, leaveGroup, renameGroup } from "./groups.js";
-import { applyTheme, normalizeThemeSettings } from "./themes.mjs";
+import { applyTheme, normalizeThemeSettings, THEME_CATALOG } from "./themes.mjs";
 import {
   DEFAULT_DEVICE_PREFERENCES,
   normalizeDevicePreferences,
@@ -579,9 +579,22 @@ function openModal(title, description, contentBuilder) {
   backdrop.append(modal);
   $("modal-root").replaceChildren(backdrop);
   let onKey;
+  let onCloseCallback = null;
+  let beforeCloseCallback = null;
   const close = () => {
+    if (beforeCloseCallback && beforeCloseCallback() === false) return false;
     if (onKey) document.removeEventListener("keydown", onKey);
     $("modal-root").replaceChildren();
+    const callback = onCloseCallback;
+    onCloseCallback = null;
+    callback?.();
+    return true;
+  };
+  const setCloseHandler = callback => {
+    onCloseCallback = typeof callback === "function" ? callback : null;
+  };
+  const setCloseGuard = callback => {
+    beforeCloseCallback = typeof callback === "function" ? callback : null;
   };
   backdrop.addEventListener("click", event => {
     if (event.target === backdrop) close();
@@ -592,10 +605,7 @@ function openModal(title, description, contentBuilder) {
     }
   };
   document.addEventListener("keydown", onKey);
-  contentBuilder(modal, () => {
-    document.removeEventListener("keydown", onKey);
-    close();
-  });
+  contentBuilder(modal, close, setCloseHandler, setCloseGuard);
   return close;
 }
 
@@ -3092,92 +3102,300 @@ function openServerSettingsModal() {
 }
 
 function openUserProfileModal() {
-  const themeSettings = normalizeThemeSettings(profile.theme, profile.customTheme);
-  openModal("User Settings", "Customize how others see you across Orbit.", (modal, close) => {
-    const form = document.createElement("form");
-    form.innerHTML = `
-      <label>App Theme
-        <select id="up-theme" class="field">
-          <option value="dark"${themeSettings.theme === "dark" ? " selected" : ""}>Dark</option>
-          <option value="light"${themeSettings.theme === "light" ? " selected" : ""}>Light</option>
-          <option value="midnight"${themeSettings.theme === "midnight" ? " selected" : ""}>Midnight</option>
-          <option value="sunset"${themeSettings.theme === "sunset" ? " selected" : ""}>Sunset</option>
-          <option value="forest"${themeSettings.theme === "forest" ? " selected" : ""}>Forest</option>
-          <option value="ocean"${themeSettings.theme === "ocean" ? " selected" : ""}>Ocean</option>
-          <option value="sakura"${themeSettings.theme === "sakura" ? " selected" : ""}>Sakura</option>
-          <option value="custom"${themeSettings.theme === "custom" ? " selected" : ""}>Custom</option>
-        </select>
-      </label>
-      <div id="theme-custom-controls" class="theme-custom-controls${themeSettings.theme === "custom" ? "" : " hidden"}">
-        <label>App Background<input id="up-theme-background" class="field" type="color" value="${themeSettings.customTheme.background}"></label>
-        <label>Sidebar<input id="up-theme-sidebar" class="field" type="color" value="${themeSettings.customTheme.sidebar}"></label>
-        <label>Chat Panels<input id="up-theme-panel" class="field" type="color" value="${themeSettings.customTheme.panel}"></label>
-        <label>Accent<input id="up-theme-accent" class="field" type="color" value="${themeSettings.customTheme.accent}"></label>
-        <label>Main Text<input id="up-theme-text" class="field" type="color" value="${themeSettings.customTheme.text}"></label>
-      </div>
-      <label>Display Name<input id="up-name" class="field" required maxlength="40" value="${(profile.displayName || "").replace(/"/g, "&quot;")}"></label>
-      <label>Username<input id="up-user" class="field" required maxlength="20" value="${(profile.username || "").replace(/"/g, "&quot;")}"></label>
-      <label>Custom Status<input id="up-stext" class="field" maxlength="80" placeholder="Playing, building, vibing…" value="${(profile.statusText || "").replace(/"/g, "&quot;")}"></label>
-      <label>Status Emoji<input id="up-status-emoji" class="field" maxlength="16" placeholder="🎧" value="${(profile.statusEmoji || "").replace(/"/g, "&quot;")}"></label>
-      <label>Presence
-        <select id="up-status" class="field">
-          <option value="online"${profile.status === "online" ? " selected" : ""}>Online</option>
-          <option value="idle"${profile.status === "idle" ? " selected" : ""}>Idle</option>
-          <option value="dnd"${profile.status === "dnd" ? " selected" : ""}>Do Not Disturb</option>
-          <option value="offline"${profile.status === "offline" ? " selected" : ""}>Invisible</option>
-        </select>
-      </label>
-      <label>About Me<textarea id="up-about" class="field" rows="2" maxlength="190">${(profile.about || "").replace(/</g, "&lt;")}</textarea></label>
-      <label>Avatar URL<input id="up-photo" class="field" type="url" placeholder="https://…" value="${(profile.photoURL || "").replace(/"/g, "&quot;")}"></label>
-      <label>Profile Banner Color<input id="up-banner" class="field" type="color" value="${profile.bannerColor || "#5865f2"}" style="height:40px;padding:4px"></label>
-      <label>Profile Accent Color<input id="up-accent" class="field" type="color" value="${profile.accentColor || "#5865f2"}" style="height:40px;padding:4px"></label>
-    `;
-    const themeSelect = form.querySelector("#up-theme");
-    const customThemeControls = form.querySelector("#theme-custom-controls");
-    themeSelect.addEventListener("change", () => {
-      customThemeControls.classList.toggle("hidden", themeSelect.value !== "custom");
-    });
-    const preferenceSection = document.createElement("section");
-    preferenceSection.className = "settings-preferences";
-    const preferenceTitle = document.createElement("h3");
-    preferenceTitle.textContent = "Interface & Notifications";
-    preferenceSection.append(preferenceTitle);
-    const creditsSection = document.createElement("section");
-    creditsSection.className = "settings-credits";
-    const creditsTitle = document.createElement("h3");
-    creditsTitle.textContent = "Credits";
-    const creditsText = document.createElement("p");
-    creditsText.textContent = "Orbit Messenger is created and maintained by Synapsicle Studios.";
-    creditsSection.append(creditsTitle, creditsText);
-    form.append(creditsSection);
-    const addSelect = (id, labelText, options, currentValue) => {
-      const label = document.createElement("label");
-      label.textContent = labelText;
-      const select = document.createElement("select");
-      select.id = id;
-      select.className = "field";
-      options.forEach(([value, text]) => {
-        const option = document.createElement("option");
-        option.value = value;
-        option.textContent = text;
-        option.selected = String(currentValue) === value;
-        select.append(option);
-      });
-      label.append(select);
-      preferenceSection.append(label);
+  const initialTheme = normalizeThemeSettings(profile.theme, profile.customTheme);
+  openModal("Settings", "Personalize Orbit's appearance, profile, and notifications.", (modal, close, setCloseHandler, setCloseGuard) => {
+    modal.classList.add("settings-modal");
+    modal.setAttribute("aria-labelledby", "settings-title");
+    modal.setAttribute("aria-describedby", "settings-description");
+    modal.querySelector("h2").id = "settings-title";
+    modal.querySelector("p").id = "settings-description";
+
+    let themeState = normalizeThemeSettings(initialTheme.theme, initialTheme.customTheme);
+    let profileSaved = false;
+    let isDirty = false;
+    let discardButton = null;
+    let saveButton = null;
+    const markDirty = () => {
+      isDirty = true;
+      if (discardButton) discardButton.disabled = false;
+      if (saveButton) saveButton.disabled = false;
     };
-    addSelect("pref-font-scale", "Message text size", [
-      ["0.9", "Small"], ["1", "Default"], ["1.1", "Large"], ["1.2", "Extra large"]
-    ], devicePreferences.fontScale);
-    addSelect("pref-density", "Message layout", [
-      ["comfortable", "Comfortable"], ["compact", "Compact"]
-    ], devicePreferences.density);
-    addSelect("pref-channel-sort", "Channel order", [
-      ["position", "Server order"], ["name", "Alphabetical"]
-    ], devicePreferences.channelSort);
-    const addCheckbox = (id, labelText, checked) => {
+    setCloseGuard(() => !isDirty || window.confirm("Discard your unsaved settings changes?"));
+
+    const form = document.createElement("form");
+    form.className = "settings-form";
+    form.noValidate = true;
+    form.addEventListener("input", markDirty);
+    form.addEventListener("change", markDirty);
+    const layout = document.createElement("div");
+    layout.className = "settings-layout";
+    const nav = document.createElement("nav");
+    nav.className = "settings-nav";
+    nav.setAttribute("aria-label", "Settings sections");
+    const tabList = document.createElement("div");
+    tabList.className = "settings-tabs";
+    tabList.setAttribute("role", "tablist");
+    tabList.setAttribute("aria-label", "Settings sections");
+    const updateTabOrientation = () => {
+      tabList.setAttribute("aria-orientation", window.innerWidth <= 780 ? "horizontal" : "vertical");
+    };
+    updateTabOrientation();
+    window.addEventListener("resize", updateTabOrientation);
+    setCloseHandler(() => {
+      window.removeEventListener("resize", updateTabOrientation);
+      if (!profileSaved) applyTheme(document.documentElement, profile);
+    });
+    const pages = document.createElement("div");
+    pages.className = "settings-pages";
+    const tabs = [];
+    const pageMap = new Map();
+
+    const sections = [
+      ["appearance", "Appearance", "◐"],
+      ["profile", "Profile", "◎"],
+      ["preferences", "Preferences", "⚙"]
+    ];
+    const activateSection = (sectionId, focusTab = false) => {
+      for (const [id, tab] of tabs) {
+        const active = id === sectionId;
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+        pageMap.get(id).hidden = !active;
+        if (active && focusTab) tab.focus();
+      }
+    };
+    for (const [id, labelText, iconText] of sections) {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.id = `settings-tab-${id}`;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", `settings-page-${id}`);
+      tab.setAttribute("aria-selected", String(id === "appearance"));
+      tab.tabIndex = id === "appearance" ? 0 : -1;
+      const icon = document.createElement("span");
+      icon.className = "settings-nav-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = iconText;
+      const label = document.createElement("span");
+      label.textContent = labelText;
+      tab.append(icon, label);
+      tab.addEventListener("click", () => activateSection(id));
+      tabList.append(tab);
+      tabs.push([id, tab]);
+
+      const page = document.createElement("section");
+      page.className = "settings-page";
+      page.id = `settings-page-${id}`;
+      page.setAttribute("role", "tabpanel");
+      page.setAttribute("aria-labelledby", tab.id);
+      page.tabIndex = 0;
+      page.hidden = id !== "appearance";
+      pageMap.set(id, page);
+      pages.append(page);
+    }
+    tabList.addEventListener("keydown", event => {
+      const currentIndex = tabs.findIndex(([, tab]) => tab === document.activeElement);
+      if (currentIndex < 0) return;
+      let nextIndex = currentIndex;
+      if (event.key === "ArrowDown" || event.key === "ArrowRight") nextIndex = (currentIndex + 1) % tabs.length;
+      else if (event.key === "ArrowUp" || event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+      else if (event.key === "Home") nextIndex = 0;
+      else if (event.key === "End") nextIndex = tabs.length - 1;
+      else return;
+      event.preventDefault();
+      activateSection(tabs[nextIndex][0], true);
+    });
+
+    const navMeta = document.createElement("p");
+    navMeta.className = "settings-nav-meta";
+    navMeta.textContent = "Orbit Messenger is created and maintained by Synapsicle Studios.";
+    nav.append(tabList, navMeta);
+
+    const addPageHeading = (page, title, description) => {
+      const heading = document.createElement("h3");
+      heading.textContent = title;
+      const intro = document.createElement("p");
+      intro.className = "settings-page-intro";
+      intro.textContent = description;
+      page.append(heading, intro);
+    };
+    const addField = (parent, id, labelText, type, value, options = {}) => {
       const label = document.createElement("label");
-      label.className = "preference-checkbox";
+      label.className = `settings-field${options.fullWidth ? " full-width" : ""}`;
+      const caption = document.createElement("span");
+      caption.textContent = labelText;
+      const control = document.createElement(type === "textarea" ? "textarea" : type === "select" ? "select" : "input");
+      control.id = id;
+      control.className = "field";
+      if (type === "select") {
+        options.choices.forEach(([choiceValue, choiceLabel]) => {
+          const option = document.createElement("option");
+          option.value = choiceValue;
+          option.textContent = choiceLabel;
+          option.selected = String(value) === choiceValue;
+          control.append(option);
+        });
+      } else {
+        if (type !== "textarea") control.type = type;
+        control.value = value ?? "";
+      }
+      if (options.required) control.required = true;
+      if (options.maxLength) control.maxLength = options.maxLength;
+      if (options.placeholder) control.placeholder = options.placeholder;
+      if (options.rows) control.rows = options.rows;
+      label.append(caption, control);
+      parent.append(label);
+      return control;
+    };
+
+    const appearancePage = pageMap.get("appearance");
+    addPageHeading(appearancePage, "Appearance", "Choose a palette for your Orbit workspace. Your selection is previewed now and saved when you apply changes.");
+    const themeGrid = document.createElement("div");
+    themeGrid.className = "settings-theme-grid";
+    const themeButtons = new Map();
+    const previewPalette = themeId => {
+      if (themeId === "custom") {
+        return {
+          background: themeState.customTheme.background,
+          sidebar: themeState.customTheme.sidebar,
+          panel: themeState.customTheme.panel,
+          accent: themeState.customTheme.accent,
+          text: themeState.customTheme.text
+        };
+      }
+      const theme = THEME_CATALOG.find(item => item.id === themeId);
+      const [background, sidebar, panel, accent] = theme.colors;
+      const textColors = { light: "#35373c", sakura: "#3f2834" };
+      return { background, sidebar, panel, accent, text: textColors[themeId] || "#f2f3f5" };
+    };
+    const syncThemeCards = () => {
+      for (const theme of THEME_CATALOG) {
+        const button = themeButtons.get(theme.id);
+        button.setAttribute("aria-pressed", String(themeState.theme === theme.id));
+        const colors = previewPalette(theme.id);
+        button.style.setProperty("--preview-bg", colors.background);
+        button.style.setProperty("--preview-sidebar", colors.sidebar);
+        button.style.setProperty("--preview-panel", colors.panel);
+        button.style.setProperty("--preview-accent", colors.accent);
+        button.style.setProperty("--preview-text", colors.text);
+      }
+    };
+    const customColors = document.createElement("div");
+    customColors.className = "settings-custom-colors";
+    customColors.id = "theme-custom-controls";
+    const customHeading = document.createElement("h4");
+    customHeading.textContent = "Custom palette";
+    customColors.append(customHeading);
+    const colorFields = [
+      ["background", "App background"], ["sidebar", "Sidebar"], ["panel", "Chat panels"],
+      ["accent", "Accent"], ["text", "Main text"]
+    ];
+    colorFields.forEach(([key, labelText]) => {
+      const control = addField(customColors, `up-theme-${key}`, labelText, "color", themeState.customTheme[key]);
+      control.addEventListener("input", () => {
+        themeState = normalizeThemeSettings(themeState.theme, {
+          ...themeState.customTheme,
+          [key]: control.value
+        });
+        syncThemeCards();
+        if (themeState.theme === "custom") applyTheme(document.documentElement, themeState);
+      });
+    });
+    customColors.hidden = themeState.theme !== "custom";
+
+    THEME_CATALOG.forEach(theme => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "settings-theme-card";
+      button.setAttribute("aria-label", `Select ${theme.label} theme`);
+      button.setAttribute("aria-pressed", "false");
+      const preview = document.createElement("span");
+      preview.className = "theme-preview";
+      preview.setAttribute("aria-hidden", "true");
+      const rail = document.createElement("span");
+      rail.className = "theme-preview-rail";
+      const content = document.createElement("span");
+      content.className = "theme-preview-content";
+      const previewLine = document.createElement("span");
+      previewLine.className = "theme-preview-line";
+      const previewAccent = document.createElement("span");
+      previewAccent.className = "theme-preview-accent";
+      content.append(previewLine, previewAccent);
+      preview.append(rail, content);
+      const meta = document.createElement("span");
+      meta.className = "settings-theme-meta";
+      const name = document.createElement("span");
+      name.className = "settings-theme-name";
+      name.textContent = theme.label;
+      const check = document.createElement("span");
+      check.className = "settings-theme-check";
+      check.setAttribute("aria-hidden", "true");
+      check.textContent = "✓";
+      meta.append(name, check);
+      const description = document.createElement("span");
+      description.className = "settings-theme-description";
+      description.id = `settings-theme-description-${theme.id}`;
+      description.textContent = theme.description;
+      button.setAttribute("aria-describedby", description.id);
+      button.append(preview, meta, description);
+      button.addEventListener("click", () => {
+        themeState = normalizeThemeSettings(theme.id, themeState.customTheme);
+        customColors.hidden = theme.id !== "custom";
+        syncThemeCards();
+        applyTheme(document.documentElement, themeState);
+        markDirty();
+      });
+      themeButtons.set(theme.id, button);
+      themeGrid.append(button);
+    });
+    appearancePage.append(themeGrid, customColors);
+    syncThemeCards();
+
+    const profilePage = pageMap.get("profile");
+    addPageHeading(profilePage, "Profile", "Update the name, status, and details other people see across Orbit.");
+    const profileFields = document.createElement("div");
+    profileFields.className = "settings-field-grid";
+    addField(profileFields, "up-name", "Display name", "text", profile.displayName, { required: true, maxLength: 40 });
+    addField(profileFields, "up-user", "Username", "text", profile.username, { required: true, maxLength: 20 });
+    addField(profileFields, "up-stext", "Custom status", "text", profile.statusText, { maxLength: 80, placeholder: "Playing, building, vibing…" });
+    addField(profileFields, "up-status-emoji", "Status emoji", "text", profile.statusEmoji, { maxLength: 16, placeholder: "🎧" });
+    addField(profileFields, "up-status", "Presence", "select", profile.status, {
+      choices: [["online", "Online"], ["idle", "Idle"], ["dnd", "Do Not Disturb"], ["offline", "Invisible"]]
+    });
+    addField(profileFields, "up-photo", "Avatar URL", "url", profile.photoURL, { placeholder: "https://…", fullWidth: true });
+    addField(profileFields, "up-about", "About me", "textarea", profile.about, { maxLength: 190, rows: 3, fullWidth: true });
+    addField(profileFields, "up-banner", "Profile banner color", "color", profile.bannerColor || "#5865f2");
+    addField(profileFields, "up-accent", "Profile accent color", "color", profile.accentColor || "#5865f2");
+    profilePage.append(profileFields);
+
+    const preferencesPage = pageMap.get("preferences");
+    addPageHeading(preferencesPage, "Preferences", "Fine-tune message display and notification behavior on this device.");
+    const preferenceList = document.createElement("div");
+    preferenceList.className = "settings-preference-list";
+    const displayGroup = document.createElement("section");
+    displayGroup.className = "settings-preference-group";
+    const displayHeading = document.createElement("h4");
+    displayHeading.textContent = "Display";
+    displayGroup.append(displayHeading);
+    addField(displayGroup, "pref-font-scale", "Message text size", "select", devicePreferences.fontScale, {
+      choices: [["0.9", "Small"], ["1", "Default"], ["1.1", "Large"], ["1.2", "Extra large"]]
+    });
+    addField(displayGroup, "pref-density", "Message layout", "select", devicePreferences.density, {
+      choices: [["comfortable", "Comfortable"], ["compact", "Compact"]]
+    });
+    addField(displayGroup, "pref-channel-sort", "Channel order", "select", devicePreferences.channelSort, {
+      choices: [["position", "Server order"], ["name", "Alphabetical"]]
+    });
+    preferenceList.append(displayGroup);
+
+    const notificationGroup = document.createElement("section");
+    notificationGroup.className = "settings-preference-group";
+    const notificationHeading = document.createElement("h4");
+    notificationHeading.textContent = "Notifications";
+    notificationGroup.append(notificationHeading);
+    const addCheckbox = (parent, id, labelText, checked) => {
+      const label = document.createElement("label");
+      label.className = "settings-checkbox";
       const input = document.createElement("input");
       input.type = "checkbox";
       input.id = id;
@@ -3185,46 +3403,55 @@ function openUserProfileModal() {
       const text = document.createElement("span");
       text.textContent = labelText;
       label.append(input, text);
-      preferenceSection.append(label);
+      parent.append(label);
     };
-    addCheckbox("pref-desktop-notifications", "Desktop notifications", devicePreferences.notifications.desktop);
-    addCheckbox("pref-notification-sound", "Play a local notification sound", devicePreferences.notifications.sound);
-    addCheckbox("pref-mentions-only", "Only notify for mentions", devicePreferences.notifications.mentionsOnly);
-    addCheckbox("pref-respect-dnd", "Respect Do Not Disturb status", devicePreferences.notifications.respectDnd);
+    addCheckbox(notificationGroup, "pref-desktop-notifications", "Desktop notifications", devicePreferences.notifications.desktop);
+    addCheckbox(notificationGroup, "pref-notification-sound", "Play a local notification sound", devicePreferences.notifications.sound);
+    addCheckbox(notificationGroup, "pref-mentions-only", "Only notify for mentions", devicePreferences.notifications.mentionsOnly);
+    addCheckbox(notificationGroup, "pref-respect-dnd", "Respect Do Not Disturb status", devicePreferences.notifications.respectDnd);
     const activePreferenceTarget = currentTarget();
     if (activePreferenceTarget?.kind === "channel") {
       const key = targetPreferenceKey(activePreferenceTarget);
-      addCheckbox(
-        "pref-channel-notifications",
-        "Notifications for this channel",
-        privatePreferences.notificationChannels[key] !== false
-      );
+      addCheckbox(notificationGroup, "pref-channel-notifications", "Notifications for this channel", privatePreferences.notificationChannels[key] !== false);
     }
     if (activeConversation) {
-      addCheckbox(
-        "pref-mute-conversation",
-        "Mute this conversation",
-        privatePreferences.mutedConversations.includes(activeConversation.id)
-      );
+      addCheckbox(notificationGroup, "pref-mute-conversation", "Mute this conversation", privatePreferences.mutedConversations.includes(activeConversation.id));
     }
-    form.append(preferenceSection);
+    preferenceList.append(notificationGroup);
+    preferencesPage.append(preferenceList);
+
+    layout.append(nav, pages);
     const actions = document.createElement("div");
     actions.className = "modal-actions";
-    const cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.className = "btn btn-link";
-    cancel.textContent = "Cancel";
-    cancel.onclick = close;
-    const save = document.createElement("button");
-    save.type = "submit";
-    save.className = "btn btn-primary";
-    save.textContent = "Save Profile";
-    actions.append(cancel, save);
-    form.append(actions);
+    discardButton = document.createElement("button");
+    discardButton.type = "button";
+    discardButton.className = "btn btn-link";
+    discardButton.textContent = "Discard";
+    discardButton.disabled = true;
+    discardButton.addEventListener("click", () => {
+      isDirty = false;
+      close();
+    });
+    saveButton = document.createElement("button");
+    saveButton.type = "submit";
+    saveButton.className = "btn btn-primary";
+    saveButton.textContent = "Save changes";
+    saveButton.disabled = true;
+    actions.append(discardButton, saveButton);
+    form.append(layout, actions);
+    modal.append(form);
 
-    form.addEventListener("submit", async e => {
-      e.preventDefault();
-      save.disabled = true;
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const invalidControl = Array.from(form.elements).find(control => control.willValidate && !control.checkValidity());
+      if (invalidControl) {
+        const invalidPage = invalidControl.closest(".settings-page");
+        const section = tabs.find(([id]) => pageMap.get(id) === invalidPage);
+        if (section) activateSection(section[0]);
+        invalidControl.reportValidity();
+        return;
+      }
+      saveButton.disabled = true;
       try {
         profile = await updateProfile(currentUser.uid, {
           displayName: modal.querySelector("#up-name").value,
@@ -3236,14 +3463,8 @@ function openUserProfileModal() {
           photoURL: modal.querySelector("#up-photo").value,
           bannerColor: modal.querySelector("#up-banner").value,
           accentColor: modal.querySelector("#up-accent").value,
-          theme: themeSelect.value,
-          customTheme: {
-            background: modal.querySelector("#up-theme-background").value,
-            sidebar: modal.querySelector("#up-theme-sidebar").value,
-            panel: modal.querySelector("#up-theme-panel").value,
-            accent: modal.querySelector("#up-theme-accent").value,
-            text: modal.querySelector("#up-theme-text").value
-          }
+          theme: themeState.theme,
+          customTheme: themeState.customTheme
         });
         let desktopNotifications = modal.querySelector("#pref-desktop-notifications").checked;
         if (desktopNotifications) {
@@ -3255,7 +3476,7 @@ function openUserProfileModal() {
             if (!desktopNotifications) toast("Notification permission was not granted.");
           }
         }
-        let nextPreferences = normalizeDevicePreferences({
+        const nextPreferences = normalizeDevicePreferences({
           ...devicePreferences,
           fontScale: Number(modal.querySelector("#pref-font-scale").value),
           density: modal.querySelector("#pref-density").value,
@@ -3265,7 +3486,7 @@ function openUserProfileModal() {
             desktop: desktopNotifications,
             sound: modal.querySelector("#pref-notification-sound").checked,
             mentionsOnly: modal.querySelector("#pref-mentions-only").checked,
-            respectDnd: modal.querySelector("#pref-respect-dnd").checked,
+            respectDnd: modal.querySelector("#pref-respect-dnd").checked
           }
         });
         let nextPrivatePreferences = privatePreferences;
@@ -3274,8 +3495,7 @@ function openUserProfileModal() {
             ...nextPrivatePreferences,
             notificationChannels: {
               ...nextPrivatePreferences.notificationChannels,
-              [targetPreferenceKey(activePreferenceTarget)]:
-                modal.querySelector("#pref-channel-notifications").checked
+              [targetPreferenceKey(activePreferenceTarget)]: modal.querySelector("#pref-channel-notifications").checked
             }
           };
         }
@@ -3300,14 +3520,16 @@ function openUserProfileModal() {
         renderMemberList();
         renderChannels();
         renderConversationList();
+        profileSaved = true;
+        isDirty = false;
         close();
-        toast("Profile updated.", "success");
+        toast("Settings saved.", "success");
       } catch (err) {
-        showError(err, "Could not update profile");
-        save.disabled = false;
+        showError(err, "Could not save settings");
+        saveButton.disabled = false;
       }
     });
-    modal.append(form);
+    tabs[0][1].focus();
   });
 }
 
