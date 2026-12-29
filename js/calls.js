@@ -40,11 +40,106 @@ function clearRingTimeout() {
   }
 }
 
+const CALL_DEVICE_PREFS_KEY = "orbit_call_devices";
+
+function readSelectedDevices() {
+  try {
+    const raw = JSON.parse(globalThis.localStorage?.getItem(CALL_DEVICE_PREFS_KEY) || "{}");
+    return {
+      audioInputId: typeof raw.audioInputId === "string" ? raw.audioInputId : "",
+      videoInputId: typeof raw.videoInputId === "string" ? raw.videoInputId : "",
+      audioOutputId: typeof raw.audioOutputId === "string" ? raw.audioOutputId : ""
+    };
+  } catch {
+    return { audioInputId: "", videoInputId: "", audioOutputId: "" };
+  }
+}
+
+export function getSelectedDevices() {
+  return readSelectedDevices();
+}
+
+export function setSelectedDevices(patch = {}) {
+  const next = { ...readSelectedDevices(), ...patch };
+  try {
+    globalThis.localStorage?.setItem(CALL_DEVICE_PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota/privacy mode errors.
+  }
+  return next;
+}
+
+export async function listMediaDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) {
+    return { audioInputs: [], videoInputs: [], audioOutputs: [] };
+  }
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const mapGroup = (kind, fallback) =>
+    devices
+      .filter(d => d.kind === kind)
+      .map((d, index) => ({
+        deviceId: d.deviceId,
+        label: d.label || `${fallback} ${index + 1}`
+      }));
+  return {
+    audioInputs: mapGroup("audioinput", "Microphone"),
+    videoInputs: mapGroup("videoinput", "Camera"),
+    audioOutputs: mapGroup("audiooutput", "Speaker")
+  };
+}
+
 async function acquireLocalMedia(video) {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error("Calling requires HTTPS (or localhost) and a browser with microphone access.");
   }
-  return navigator.mediaDevices.getUserMedia({ audio: true, video: !!video });
+  const prefs = readSelectedDevices();
+  const audioConstraint = prefs.audioInputId ? { deviceId: { ideal: prefs.audioInputId } } : true;
+  const videoConstraint = video
+    ? prefs.videoInputId
+      ? { deviceId: { ideal: prefs.videoInputId } }
+      : true
+    : false;
+  return navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video: videoConstraint });
+}
+
+export async function switchAudioInput(deviceId) {
+  setSelectedDevices({ audioInputId: deviceId || "" });
+  if (!localStream || !navigator.mediaDevices?.getUserMedia) return;
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: deviceId ? { deviceId: { exact: deviceId } } : true
+  });
+  const newTrack = stream.getAudioTracks()[0];
+  if (!newTrack) return;
+  newTrack.enabled = !micMuted;
+  const sender = pc?.getSenders?.().find(s => s.track?.kind === "audio");
+  if (sender) await sender.replaceTrack(newTrack);
+  localStream.getAudioTracks().forEach(oldTrack => {
+    localStream.removeTrack(oldTrack);
+    oldTrack.stop();
+  });
+  localStream.addTrack(newTrack);
+  emit("orbit:local-stream", localStream);
+}
+
+export async function switchVideoInput(deviceId) {
+  setSelectedDevices({ videoInputId: deviceId || "" });
+  if (!localStream || !localStream.getVideoTracks().length || !navigator.mediaDevices?.getUserMedia) {
+    return;
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: deviceId ? { deviceId: { exact: deviceId } } : true
+  });
+  const newTrack = stream.getVideoTracks()[0];
+  if (!newTrack) return;
+  newTrack.enabled = !cameraOff;
+  const sender = pc?.getSenders?.().find(s => s.track?.kind === "video");
+  if (sender) await sender.replaceTrack(newTrack);
+  localStream.getVideoTracks().forEach(oldTrack => {
+    localStream.removeTrack(oldTrack);
+    oldTrack.stop();
+  });
+  localStream.addTrack(newTrack);
+  emit("orbit:local-stream", localStream);
 }
 
 const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
