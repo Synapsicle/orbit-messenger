@@ -5,6 +5,10 @@ firestore-debug*.log
 ui-debug*.log
 pubsub-debug*.log
 
+# Hosting CLIs
+.vercel/
+.netlify/
+
 # Node / tooling
 node_modules/
 npm-debug.log*
