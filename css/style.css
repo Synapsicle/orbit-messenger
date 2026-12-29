@@ -2794,6 +2794,7 @@ button {
 .call-round-btn.decline { background: var(--red); }
 .call-round-btn.neutral { background: #383a40; }
 .call-round-btn.neutral.active-off { background: #fff; color: #1e1f22; }
+.call-round-btn.neutral.active-share { background: var(--brand); color: #fff; }
 
 .call-overlay {
   position: fixed;
