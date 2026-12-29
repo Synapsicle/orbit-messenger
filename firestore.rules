@@ -650,6 +650,29 @@ service cloud.firestore {
               (data.usernameFragment is string && data.usernameFragment.size() <= 256));
     }
 
+    function isValidVoiceSignal(data) {
+      let sdpFields = ['fromUid', 'toUid', 'type', 'sdp', 'createdAt'];
+      let candidateFields = ['fromUid', 'toUid', 'type', 'candidate', 'createdAt'];
+      return data.keys().hasAll(['fromUid', 'toUid', 'type', 'createdAt']) &&
+             isNonEmptyString(data.fromUid, 1, 128) &&
+             isNonEmptyString(data.toUid, 1, 128) &&
+             data.fromUid != data.toUid &&
+             data.createdAt is timestamp &&
+             ((data.type == 'offer' &&
+               data.keys().hasAll(sdpFields) &&
+               data.keys().hasOnly(sdpFields) &&
+               isValidSdp(data.sdp, 'offer')) ||
+              (data.type == 'answer' &&
+               data.keys().hasAll(sdpFields) &&
+               data.keys().hasOnly(sdpFields) &&
+               isValidSdp(data.sdp, 'answer')) ||
+              (data.type == 'candidate' &&
+               data.keys().hasAll(candidateFields) &&
+               data.keys().hasOnly(candidateFields) &&
+               data.candidate is map &&
+               isValidIceCandidate(data.candidate)));
+    }
+
     function isValidFriendRequest(data) {
       let fields = ['fromUid', 'toUid', 'status', 'createdAt', 'updatedAt'];
       return data.keys().hasAll(fields) &&
@@ -1239,6 +1262,29 @@ service cloud.firestore {
 
           allow delete: if isServerMember(serverId) &&
                            request.auth.uid == uid;
+        }
+
+        // -----------------------------------------------------------
+        // 7b. Voice Channel WebRTC Mesh Signaling
+        // -----------------------------------------------------------
+
+        match /voiceSignals/{signalId} {
+          allow read: if isServerMember(serverId) &&
+                         (resource.data.fromUid == request.auth.uid ||
+                          resource.data.toUid == request.auth.uid);
+
+          allow create: if isServerMember(serverId) &&
+                           exists(channelPath(serverId, channelId)) &&
+                           get(channelPath(serverId, channelId)).data.type == 'voice' &&
+                           request.resource.data.fromUid == request.auth.uid &&
+                           request.resource.data.createdAt == request.time &&
+                           isValidVoiceSignal(request.resource.data);
+
+          allow update: if false;
+
+          allow delete: if isServerMember(serverId) &&
+                           (resource.data.fromUid == request.auth.uid ||
+                            resource.data.toUid == request.auth.uid);
         }
       }
     }
