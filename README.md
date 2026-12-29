@@ -15,7 +15,7 @@ A Discord-inspired real-time messaging app built with vanilla HTML/CSS/ES module
   - Live voice channel presence with mute/deafen/disconnect controls.
 - **Rich Messaging**:
   - Grouped Discord-style messages with day dividers and safe Markdown (`**bold**`, `*italic*`, `__underline__`, `~~strike~~`, `` `code` ``, fenced code blocks, `||spoilers||`, `> quotes`, auto-links, `@mentions`, `#channels`).
-  - Inline replies, emoji reactions & picker, pinned and privately saved messages, message editing with last-edited timestamps and confirmed deletion, image URL embeds, typing indicators, in-channel search, message copying and shareable message permalinks, exact timestamp tooltips, and character count.
+  - Inline replies, emoji reactions & picker, GIPHY GIF picker (configure via the picker UI or `window.ORBIT_GIPHY_API_KEY`), pinned and privately saved messages, message editing with last-edited timestamps and confirmed deletion, image URL embeds, typing indicators, in-channel search, message copying and shareable message permalinks, exact timestamp tooltips, and character count.
   - Private per-account drafts, unread markers/dividers, jump-to-latest, failed-send retry with stable IDs, and message context menus.
 - **Direct Messages, Groups & Calls**:
   - Deterministic 1-to-1 DMs, group DMs (add/remove members, rename, leave), unread badges, and online/idle/DND/invisible presence.

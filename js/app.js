@@ -112,6 +112,7 @@ import {
   toggleCamera
 } from "./calls.js";
 import { renderMarkdown, validateImageUrl } from "./markdown.js";
+import { getGiphyApiKey, searchGiphyGifs, setGiphyApiKey } from "./gifs.mjs";
 import {
   createMessagePermalink,
   createPageRouteUrl,
@@ -4484,6 +4485,8 @@ document.addEventListener("keydown", event => {
     if (activeTarget()) $("channel-search-input").focus();
     else $("people-search").focus();
   } else if (event.key === "Escape") {
+    $("gif-popover")?.classList.add("hidden");
+    $("gif-picker-btn")?.setAttribute("aria-expanded", "false");
     closeMessageContextMenu();
     profileHoverCard?.remove();
     profileHoverCard = null;
@@ -4750,7 +4753,129 @@ $("attach-image-btn").addEventListener("click", () => {
 
 $("emoji-picker-btn").addEventListener("click", e => {
   e.stopPropagation();
+  $("gif-popover")?.classList.add("hidden");
+  $("gif-picker-btn")?.setAttribute("aria-expanded", "false");
   openEmojiPopover(e.currentTarget, { mode: "composer" });
+});
+
+let gifSearchTimer = null;
+let gifRequestSeq = 0;
+
+function closeGifPopover() {
+  $("gif-popover")?.classList.add("hidden");
+  $("gif-picker-btn")?.setAttribute("aria-expanded", "false");
+}
+
+function renderGifEmpty(message) {
+  const results = $("gif-results");
+  if (!results) return;
+  results.replaceChildren();
+  const empty = document.createElement("div");
+  empty.className = "sidebar-empty";
+  empty.textContent = message;
+  results.append(empty);
+}
+
+async function loadGifs(query = "") {
+  const key = getGiphyApiKey();
+  const keyForm = $("gif-key-form");
+  if (!key) {
+    keyForm?.classList.remove("hidden");
+    renderGifEmpty("Add your free GIPHY API key above to browse and search GIFs.");
+    return;
+  }
+  const reqId = ++gifRequestSeq;
+  renderGifEmpty(query.trim() ? "Searching GIFs…" : "Loading trending GIFs…");
+  try {
+    const items = await searchGiphyGifs({ apiKey: key, query, limit: 18 });
+    if (reqId !== gifRequestSeq) return;
+    const results = $("gif-results");
+    results.replaceChildren();
+    if (!items.length) {
+      renderGifEmpty("No GIFs found. Try a different search.");
+      return;
+    }
+    items.forEach(gif => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "gif-tile";
+      btn.title = gif.title;
+      btn.setAttribute("aria-label", `Send GIF: ${gif.title}`);
+      const img = document.createElement("img");
+      img.src = gif.previewUrl;
+      img.alt = gif.title;
+      img.loading = "lazy";
+      btn.append(img);
+      btn.addEventListener("click", () => {
+        try {
+          pendingImageURL = validateImageUrl(gif.url);
+          renderAttachPreview();
+          saveDraft();
+          closeGifPopover();
+          if (!$("message-input").value.trim() && activeTarget() && canPostInActiveChannel()) {
+            $("message-form").requestSubmit();
+          } else {
+            $("message-input").focus();
+          }
+        } catch (err) {
+          showError(err, "Could not attach GIF");
+        }
+      });
+      results.append(btn);
+    });
+  } catch (err) {
+    if (reqId !== gifRequestSeq) return;
+    renderGifEmpty(err?.message || "Could not load GIFs.");
+  }
+}
+
+$("gif-picker-btn")?.addEventListener("click", e => {
+  e.stopPropagation();
+  const popover = $("gif-popover");
+  if (!popover) return;
+  $("emoji-popover").classList.add("hidden");
+  const opening = popover.classList.contains("hidden");
+  popover.classList.toggle("hidden", !opening);
+  $("gif-picker-btn").setAttribute("aria-expanded", String(opening));
+  if (opening) {
+    const hasKey = Boolean(getGiphyApiKey());
+    $("gif-key-form")?.classList.toggle("hidden", hasKey);
+    $("gif-key-input").value = getGiphyApiKey();
+    loadGifs($("gif-search-input").value || "");
+    setTimeout(() => (hasKey ? $("gif-search-input") : $("gif-key-input")).focus(), 0);
+  }
+});
+
+$("gif-close-btn")?.addEventListener("click", closeGifPopover);
+
+$("gif-key-toggle-btn")?.addEventListener("click", () => {
+  const form = $("gif-key-form");
+  if (!form) return;
+  const opening = form.classList.contains("hidden");
+  form.classList.toggle("hidden", !opening);
+  if (opening) {
+    $("gif-key-input").value = getGiphyApiKey();
+    $("gif-key-input").focus();
+  }
+});
+
+$("gif-key-form")?.addEventListener("submit", e => {
+  e.preventDefault();
+  const key = setGiphyApiKey($("gif-key-input").value);
+  if (key) {
+    $("gif-key-form").classList.add("hidden");
+    toast("GIPHY API key saved.", "success");
+    loadGifs($("gif-search-input").value || "");
+  } else {
+    toast("GIPHY API key cleared.");
+    renderGifEmpty("Add your free GIPHY API key above to browse and search GIFs.");
+  }
+});
+
+$("gif-search-input")?.addEventListener("input", e => {
+  clearTimeout(gifSearchTimer);
+  const query = e.target.value;
+  gifSearchTimer = setTimeout(() => loadGifs(query), 280);
 });
 
 $("message-input").addEventListener("keydown", e => {
@@ -5016,6 +5141,9 @@ document.addEventListener("click", e => {
   }
   if (!e.target.closest("#emoji-popover") && !e.target.closest("#emoji-picker-btn") && !e.target.closest(".msg-action-btn")) {
     $("emoji-popover").classList.add("hidden");
+  }
+  if (!e.target.closest("#gif-popover") && !e.target.closest("#gif-picker-btn")) {
+    closeGifPopover();
   }
   if (!e.target.closest("#pins-popover") && !e.target.closest("#pinned-btn")) {
     $("pins-popover").classList.add("hidden");
