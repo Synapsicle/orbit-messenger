@@ -2794,6 +2794,7 @@ button {
 .call-round-btn.decline { background: var(--red); }
 .call-round-btn.neutral { background: #383a40; }
 .call-round-btn.neutral.active-off { background: #fff; color: #1e1f22; }
+.call-round-btn.neutral.active-share { background: var(--brand); color: #fff; }
 
 .call-overlay {
   position: fixed;
@@ -2819,6 +2820,69 @@ button {
   font-weight: 600;
   color: var(--text-normal);
   margin-bottom: 12px;
+}
+.call-duration {
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.call-topline-btn {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.call-topline-btn:hover {
+  background: var(--bg-modifier-hover);
+  color: var(--text-strong);
+}
+.call-overlay.minimized {
+  inset: auto 20px 20px auto;
+  background: transparent;
+  padding: 0;
+  pointer-events: none;
+}
+.call-overlay.minimized .call-card {
+  pointer-events: auto;
+  width: min(320px, calc(100vw - 32px));
+  border-radius: 18px;
+  padding: 12px 14px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+.call-overlay.minimized .video-stage {
+  display: none;
+}
+.call-overlay.minimized .call-topline {
+  margin-bottom: 8px;
+}
+.call-overlay.minimized .call-controls {
+  padding-top: 4px;
+  gap: 10px;
+}
+.call-overlay.minimized .call-round-btn {
+  width: 36px;
+  height: 36px;
+}
+#audio-call-img,
+.video-stage #local-video {
+  transition: box-shadow 0.16s ease, border-color 0.16s ease;
+}
+#audio-call-img.speaking {
+  box-shadow: 0 0 0 4px var(--green), 0 0 18px rgba(87, 242, 135, 0.55);
+}
+.video-stage #local-video.speaking {
+  border-color: var(--green);
+  box-shadow: 0 0 12px rgba(87, 242, 135, 0.45);
+}
+.video-stage.remote-speaking {
+  box-shadow: inset 0 0 0 3px var(--green);
 }
 .video-stage {
   height: min(56vh, 440px);
