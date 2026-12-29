@@ -326,6 +326,7 @@
               </svg>
             </button>
             <textarea id="message-input" class="composer-input" rows="1" maxlength="4000" placeholder="Message…" autocomplete="off"></textarea>
+            <button id="gif-picker-btn" class="composer-icon-btn gif-picker-btn" type="button" title="Send a GIF" aria-label="Send a GIF" aria-expanded="false">GIF</button>
             <button id="emoji-picker-btn" class="composer-icon-btn" type="button" title="Insert Emoji" aria-label="Insert Emoji">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>
@@ -353,6 +354,23 @@
 
   <!-- Floating Popovers -->
   <div id="emoji-popover" class="emoji-popover hidden" role="dialog" aria-label="Emoji picker"></div>
+  <div id="gif-popover" class="gif-popover hidden" role="dialog" aria-label="GIF picker">
+    <div class="gif-popover-header">
+      <input id="gif-search-input" class="field gif-search-input" type="search" placeholder="Search GIPHY…" autocomplete="off" aria-label="Search GIFs">
+      <button id="gif-key-toggle-btn" class="composer-icon-btn" type="button" title="GIPHY API key" aria-label="Configure GIPHY API key">🔑</button>
+    </div>
+    <form id="gif-key-form" class="gif-key-bar hidden">
+      <input id="gif-key-input" class="field" type="password" placeholder="Paste free GIPHY API key" autocomplete="off" aria-label="GIPHY API key">
+      <button class="btn btn-primary" type="submit">Save</button>
+    </form>
+    <div id="gif-results" class="gif-grid">
+      <div class="sidebar-empty">Open to load trending GIFs.</div>
+    </div>
+    <div class="gif-footer">
+      <span class="gif-attribution">Powered by GIPHY</span>
+      <button id="gif-close-btn" class="reply-cancel" type="button" aria-label="Close GIF picker">✕</button>
+    </div>
+  </div>
   <div id="pins-popover" class="pins-popover hidden" role="dialog" aria-label="Pinned messages">
     <div class="pins-header">
       <strong>Pinned Messages</strong>
