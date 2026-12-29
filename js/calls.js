@@ -30,6 +30,9 @@ let remoteStream = null;
 let localCandidateBuffer = null;
 let pendingRemoteCandidates = [];
 let ringTimeoutTimer = null;
+let screenStream = null;
+let screenSharing = false;
+let savedCameraTrack = null;
 let micMuted = false;
 let cameraOff = false;
 
@@ -40,11 +43,109 @@ function clearRingTimeout() {
   }
 }
 
+const CALL_DEVICE_PREFS_KEY = "orbit_call_devices";
+
+function readSelectedDevices() {
+  try {
+    const raw = JSON.parse(globalThis.localStorage?.getItem(CALL_DEVICE_PREFS_KEY) || "{}");
+    return {
+      audioInputId: typeof raw.audioInputId === "string" ? raw.audioInputId : "",
+      videoInputId: typeof raw.videoInputId === "string" ? raw.videoInputId : "",
+      audioOutputId: typeof raw.audioOutputId === "string" ? raw.audioOutputId : ""
+    };
+  } catch {
+    return { audioInputId: "", videoInputId: "", audioOutputId: "" };
+  }
+}
+
+export function getSelectedDevices() {
+  return readSelectedDevices();
+}
+
+export function setSelectedDevices(patch = {}) {
+  const next = { ...readSelectedDevices(), ...patch };
+  try {
+    globalThis.localStorage?.setItem(CALL_DEVICE_PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota/privacy mode errors.
+  }
+  return next;
+}
+
+export async function listMediaDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) {
+    return { audioInputs: [], videoInputs: [], audioOutputs: [] };
+  }
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const mapGroup = (kind, fallback) =>
+    devices
+      .filter(d => d.kind === kind)
+      .map((d, index) => ({
+        deviceId: d.deviceId,
+        label: d.label || `${fallback} ${index + 1}`
+      }));
+  return {
+    audioInputs: mapGroup("audioinput", "Microphone"),
+    videoInputs: mapGroup("videoinput", "Camera"),
+    audioOutputs: mapGroup("audiooutput", "Speaker")
+  };
+}
+
 async function acquireLocalMedia(video) {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error("Calling requires HTTPS (or localhost) and a browser with microphone access.");
   }
-  return navigator.mediaDevices.getUserMedia({ audio: true, video: !!video });
+  const prefs = readSelectedDevices();
+  const audioConstraint = prefs.audioInputId ? { deviceId: { ideal: prefs.audioInputId } } : true;
+  const videoConstraint = video
+    ? prefs.videoInputId
+      ? { deviceId: { ideal: prefs.videoInputId } }
+      : true
+    : false;
+  return navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video: videoConstraint });
+}
+
+export async function switchAudioInput(deviceId) {
+  setSelectedDevices({ audioInputId: deviceId || "" });
+  if (!localStream || !navigator.mediaDevices?.getUserMedia) return;
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: deviceId ? { deviceId: { exact: deviceId } } : true
+  });
+  const newTrack = stream.getAudioTracks()[0];
+  if (!newTrack) return;
+  newTrack.enabled = !micMuted;
+  const sender = pc?.getSenders?.().find(s => s.track?.kind === "audio");
+  if (sender) await sender.replaceTrack(newTrack);
+  localStream.getAudioTracks().forEach(oldTrack => {
+    localStream.removeTrack(oldTrack);
+    oldTrack.stop();
+  });
+  localStream.addTrack(newTrack);
+  emit("orbit:local-stream", localStream);
+}
+
+export async function switchVideoInput(deviceId) {
+  setSelectedDevices({ videoInputId: deviceId || "" });
+  if (!localStream || !localStream.getVideoTracks().length || !navigator.mediaDevices?.getUserMedia) {
+    return;
+  }
+  if (screenSharing) {
+    throw new Error("Stop screen sharing before switching your camera.");
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: deviceId ? { deviceId: { exact: deviceId } } : true
+  });
+  const newTrack = stream.getVideoTracks()[0];
+  if (!newTrack) return;
+  newTrack.enabled = !cameraOff;
+  const sender = pc?.getSenders?.().find(s => s.track?.kind === "video");
+  if (sender) await sender.replaceTrack(newTrack);
+  localStream.getVideoTracks().forEach(oldTrack => {
+    localStream.removeTrack(oldTrack);
+    oldTrack.stop();
+  });
+  localStream.addTrack(newTrack);
+  emit("orbit:local-stream", localStream);
 }
 
 const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
@@ -62,6 +163,78 @@ export function isMicMuted() {
 
 export function isCameraOff() {
   return cameraOff;
+}
+
+export function isScreenSharing() {
+  return screenSharing;
+}
+
+async function stopScreenShareInternal(notify = true) {
+  const activeStream = screenStream;
+  screenStream = null;
+  const wasSharing = screenSharing;
+  screenSharing = false;
+  const restoreTrack = savedCameraTrack;
+  savedCameraTrack = null;
+
+  if (activeStream) {
+    activeStream.getTracks().forEach(track => {
+      track.onended = null;
+      track.stop();
+    });
+  }
+  if (wasSharing && pc) {
+    const sender = pc.getSenders?.().find(s => s.track?.kind === "video");
+    if (sender) {
+      await sender.replaceTrack(restoreTrack || null).catch(() => {});
+    }
+  }
+  if (notify && wasSharing) {
+    if (localStream) emit("orbit:local-stream", localStream);
+    emit("orbit:screen-share", { active: false });
+  }
+  return false;
+}
+
+export async function toggleScreenShare() {
+  if (!pc || !activeCallId) {
+    throw new Error("Start or join a call before sharing your screen.");
+  }
+  if (screenSharing) {
+    return stopScreenShareInternal(true);
+  }
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    throw new Error("Screen sharing is not supported in this browser.");
+  }
+  const videoSender = pc.getSenders?.().find(s => s.track?.kind === "video");
+  if (!videoSender) {
+    throw new Error("Screen sharing is currently available during video calls.");
+  }
+  const displayStream = await navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: false
+  });
+  const screenTrack = displayStream.getVideoTracks()[0];
+  if (!screenTrack) {
+    displayStream.getTracks().forEach(t => t.stop());
+    throw new Error("No screen video track was selected.");
+  }
+  savedCameraTrack = videoSender.track || null;
+  screenStream = displayStream;
+  screenSharing = true;
+  screenTrack.onended = () => {
+    stopScreenShareInternal(true).catch(() => {});
+  };
+  try {
+    await videoSender.replaceTrack(screenTrack);
+  } catch (error) {
+    await stopScreenShareInternal(false);
+    throw error;
+  }
+  const preview = new MediaStream([screenTrack]);
+  emit("orbit:local-stream", preview);
+  emit("orbit:screen-share", { active: true });
+  return true;
 }
 
 export function toggleMic() {
@@ -374,6 +547,7 @@ export async function endCall() {
 
 async function cleanup(notify, reason = "ended") {
   clearRingTimeout();
+  await stopScreenShareInternal(false);
   candidateUnsubs.forEach(unsub => unsub());
   candidateUnsubs = [];
   localCandidateBuffer?.clear();

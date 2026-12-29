@@ -110,8 +110,19 @@ import {
   endCall,
   currentCallId,
   toggleMic,
-  toggleCamera
+  toggleCamera,
+  toggleScreenShare,
+  listMediaDevices,
+  getSelectedDevices,
+  setSelectedDevices,
+  switchAudioInput,
+  switchVideoInput
 } from "./calls.js";
+import {
+  createCallTones,
+  createSpeakingMonitor,
+  formatCallDuration
+} from "./call-ui.mjs";
 import { renderMarkdown, validateImageUrl } from "./markdown.js";
 import {
   createMessagePermalink,
@@ -5029,6 +5040,149 @@ document.addEventListener("click", e => {
 });
 
 // ===== Calls =====
+const callTones = createCallTones();
+let callDurationTimer = null;
+let callConnectedAt = 0;
+let callMinimized = false;
+let localSpeakingMonitor = null;
+let remoteSpeakingMonitor = null;
+
+function startCallDurationTimer() {
+  if (callDurationTimer) return;
+  callConnectedAt = Date.now();
+  const el = $("call-duration");
+  if (!el) return;
+  el.textContent = "0:00";
+  el.classList.remove("hidden");
+  callDurationTimer = setInterval(() => {
+    el.textContent = formatCallDuration(Date.now() - callConnectedAt);
+  }, 1000);
+}
+
+function stopCallDurationTimer() {
+  if (callDurationTimer) {
+    clearInterval(callDurationTimer);
+    callDurationTimer = null;
+  }
+  callConnectedAt = 0;
+  const el = $("call-duration");
+  if (el) {
+    el.textContent = "0:00";
+    el.classList.add("hidden");
+  }
+}
+
+function stopSpeakingMonitors() {
+  localSpeakingMonitor?.stop();
+  localSpeakingMonitor = null;
+  remoteSpeakingMonitor?.stop();
+  remoteSpeakingMonitor = null;
+  $("audio-call-img")?.classList.remove("speaking");
+  $("local-video")?.classList.remove("speaking");
+  document.querySelector(".video-stage")?.classList.remove("remote-speaking");
+}
+
+function setCallMinimized(next) {
+  callMinimized = !!next;
+  $("call-overlay")?.classList.toggle("minimized", callMinimized);
+  const btn = $("call-minimize-btn");
+  if (btn) {
+    btn.title = callMinimized ? "Expand call" : "Minimize call";
+    btn.setAttribute("aria-label", btn.title);
+    btn.innerHTML = callMinimized
+      ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>';
+  }
+}
+
+async function applyAudioOutputDevice(deviceId) {
+  const remoteAudio = $("remote-audio");
+  if (remoteAudio && typeof remoteAudio.setSinkId === "function") {
+    try {
+      await remoteAudio.setSinkId(deviceId || "");
+    } catch (err) {
+      showError(err, "Could not switch speaker output");
+    }
+  }
+}
+
+async function openCallDevicesModal() {
+  let devices = { audioInputs: [], videoInputs: [], audioOutputs: [] };
+  try {
+    devices = await listMediaDevices();
+  } catch (err) {
+    showError(err, "Could not list media devices");
+    return;
+  }
+  const selected = getSelectedDevices();
+  const canSelectOutput = typeof $("remote-audio")?.setSinkId === "function";
+  openModal("Audio & Video Devices", "Choose your preferred microphone, camera, and speaker for calls.", (modal, close) => {
+    const buildSelect = (id, label, items, currentId) => {
+      const wrap = document.createElement("label");
+      wrap.textContent = label;
+      const select = document.createElement("select");
+      select.id = id;
+      select.className = "field";
+      const defOpt = document.createElement("option");
+      defOpt.value = "";
+      defOpt.textContent = "System default";
+      select.append(defOpt);
+      items.forEach(item => {
+        const opt = document.createElement("option");
+        opt.value = item.deviceId;
+        opt.textContent = item.label;
+        if (item.deviceId === currentId) opt.selected = true;
+        select.append(opt);
+      });
+      wrap.append(select);
+      return { wrap, select };
+    };
+
+    const micField = buildSelect("call-mic-select", "Microphone", devices.audioInputs, selected.audioInputId);
+    const camField = buildSelect("call-cam-select", "Camera", devices.videoInputs, selected.videoInputId);
+    modal.append(micField.wrap, camField.wrap);
+
+    let outField = null;
+    if (canSelectOutput) {
+      outField = buildSelect("call-speaker-select", "Speaker", devices.audioOutputs, selected.audioOutputId);
+      modal.append(outField.wrap);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn btn-link";
+    cancel.textContent = "Cancel";
+    cancel.onclick = close;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn btn-primary";
+    save.textContent = "Apply";
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        await switchAudioInput(micField.select.value);
+        await switchVideoInput(camField.select.value);
+        if (outField) {
+          setSelectedDevices({ audioOutputId: outField.select.value });
+          await applyAudioOutputDevice(outField.select.value);
+        }
+        toast("Call devices updated.", "success");
+        close();
+      } catch (err) {
+        showError(err, "Could not switch call devices");
+        save.disabled = false;
+      }
+    };
+    actions.append(cancel, save);
+    modal.append(actions);
+  });
+}
+
+$("call-minimize-btn")?.addEventListener("click", () => setCallMinimized(!callMinimized));
+$("call-devices-btn")?.addEventListener("click", () => openCallDevicesModal());
+
 $("audio-call-btn").addEventListener("click", () => beginCall(false));
 $("video-call-btn").addEventListener("click", () => beginCall(true));
 
@@ -5038,14 +5192,17 @@ async function beginCall(video) {
     return;
   }
   try {
+    setCallMinimized(false);
     await startCall({
       conversationId: activeConversation.id,
       caller: { ...profile, uid: currentUser.uid },
       callee: selectedPeer,
       video
     });
+    callTones.startRingback();
     showCallOverlay(video, selectedPeer.displayName || selectedPeer.username, avatar(selectedPeer));
   } catch (err) {
+    callTones.stop();
     showError(err, "Could not start call. Check microphone/camera permissions");
   }
 }
@@ -5056,6 +5213,7 @@ function showCallOverlay(video, peerName, peerAvatar) {
   $("remote-video").classList.toggle("hidden", !video);
   $("local-video").classList.toggle("hidden", !video);
   $("call-cam-btn").classList.toggle("hidden", !video);
+  $("call-screen-btn")?.classList.toggle("hidden", !video);
   if (peerName) $("audio-call-name").textContent = peerName;
   if (peerAvatar) $("audio-call-img").src = peerAvatar;
 }
@@ -5067,6 +5225,19 @@ $("call-mute-btn").addEventListener("click", () => {
 $("call-cam-btn").addEventListener("click", () => {
   const off = toggleCamera();
   $("call-cam-btn").classList.toggle("active-off", off);
+});
+$("call-screen-btn")?.addEventListener("click", async () => {
+  try {
+    const active = await toggleScreenShare();
+    $("call-screen-btn")?.classList.toggle("active-share", active);
+  } catch (err) {
+    if (err?.name !== "NotAllowedError") {
+      showError(err, "Could not share screen");
+    }
+  }
+});
+window.addEventListener("orbit:screen-share", e => {
+  $("call-screen-btn")?.classList.toggle("active-share", !!e.detail?.active);
 });
 $("hangup-btn").addEventListener("click", () =>
   endCall().catch(err => showError(err, "Could not end call"))
@@ -5098,6 +5269,10 @@ window.addEventListener("orbit:local-stream", e => {
   const localVideo = $("local-video");
   localVideo.srcObject = e.detail;
   localVideo.play().catch(() => {});
+  localSpeakingMonitor?.stop();
+  localSpeakingMonitor = createSpeakingMonitor(e.detail, speaking => {
+    $("local-video")?.classList.toggle("speaking", speaking);
+  });
 });
 window.addEventListener("orbit:remote-stream", e => {
   const stream = e.detail;
@@ -5106,15 +5281,35 @@ window.addEventListener("orbit:remote-stream", e => {
   if (remoteAudio) {
     remoteAudio.srcObject = stream;
     remoteAudio.muted = isLocalDeafened;
+    const savedOut = getSelectedDevices().audioOutputId;
+    if (savedOut && typeof remoteAudio.setSinkId === "function") {
+      remoteAudio.setSinkId(savedOut).catch(() => {});
+    }
   }
   remoteVideo.srcObject = stream;
   playRemoteCallMedia();
+  remoteSpeakingMonitor?.stop();
+  remoteSpeakingMonitor = createSpeakingMonitor(stream, speaking => {
+    $("audio-call-img")?.classList.toggle("speaking", speaking);
+    document.querySelector(".video-stage")?.classList.toggle("remote-speaking", speaking);
+  });
 });
 window.addEventListener("orbit:call-state", e => {
-  $("call-status").textContent = e.detail.status;
+  const status = e.detail.status;
+  $("call-status").textContent = status;
+  if (status === "Voice Connected" || status === "Video Connected") {
+    callTones.playConnected();
+    startCallDurationTimer();
+  } else if (status === "Connection failed") {
+    callTones.stop();
+  }
   showCallOverlay(!!e.detail.video, e.detail.peerName);
 });
 window.addEventListener("orbit:call-ended", () => {
+  callTones.playEnded();
+  stopCallDurationTimer();
+  stopSpeakingMonitors();
+  setCallMinimized(false);
   $("call-overlay").classList.add("hidden");
   $("enable-call-audio-btn")?.classList.add("hidden");
   $("local-video").srcObject = null;
@@ -5122,12 +5317,14 @@ window.addEventListener("orbit:call-ended", () => {
   if ($("remote-audio")) $("remote-audio").srcObject = null;
   $("call-mute-btn").classList.remove("active-off");
   $("call-cam-btn").classList.remove("active-off");
+  $("call-screen-btn")?.classList.remove("active-share");
 });
 window.addEventListener("orbit:call-error", e => showError(e.detail, "Call error"));
 
 function showIncomingCallCard(call, removedCallId) {
   if (!call) {
     if (activeIncomingCall?.id === removedCallId) {
+      callTones.stop();
       activeIncomingCall = null;
       $("incoming-call-card").classList.add("hidden");
     }
@@ -5138,14 +5335,17 @@ function showIncomingCallCard(call, removedCallId) {
   $("incoming-call-name").textContent = call.callerName || "Someone";
   $("incoming-call-kind").textContent = call.video ? "Incoming Video Call" : "Incoming Voice Call";
   $("incoming-call-card").classList.remove("hidden");
+  callTones.startIncoming();
 }
 
 $("accept-call-btn").addEventListener("click", async () => {
   if (!activeIncomingCall) return;
   const call = activeIncomingCall;
+  callTones.stop();
   $("incoming-call-card").classList.add("hidden");
   activeIncomingCall = null;
   try {
+    setCallMinimized(false);
     await acceptCall(call);
     showCallOverlay(!!call.video, call.callerName, call.callerPhoto || fallbackAvatar(call.callerName || "U"));
   } catch (err) {
@@ -5159,6 +5359,7 @@ $("accept-call-btn").addEventListener("click", async () => {
 $("decline-call-btn").addEventListener("click", async () => {
   if (!activeIncomingCall) return;
   const call = activeIncomingCall;
+  callTones.stop();
   $("incoming-call-card").classList.add("hidden");
   activeIncomingCall = null;
   await declineCall(call).catch(err => showError(err, "Could not decline call"));
