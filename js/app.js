@@ -111,6 +111,7 @@ import {
   currentCallId,
   toggleMic,
   toggleCamera,
+  toggleScreenShare,
   listMediaDevices,
   getSelectedDevices,
   setSelectedDevices,
@@ -5212,6 +5213,7 @@ function showCallOverlay(video, peerName, peerAvatar) {
   $("remote-video").classList.toggle("hidden", !video);
   $("local-video").classList.toggle("hidden", !video);
   $("call-cam-btn").classList.toggle("hidden", !video);
+  $("call-screen-btn")?.classList.toggle("hidden", !video);
   if (peerName) $("audio-call-name").textContent = peerName;
   if (peerAvatar) $("audio-call-img").src = peerAvatar;
 }
@@ -5223,6 +5225,19 @@ $("call-mute-btn").addEventListener("click", () => {
 $("call-cam-btn").addEventListener("click", () => {
   const off = toggleCamera();
   $("call-cam-btn").classList.toggle("active-off", off);
+});
+$("call-screen-btn")?.addEventListener("click", async () => {
+  try {
+    const active = await toggleScreenShare();
+    $("call-screen-btn")?.classList.toggle("active-share", active);
+  } catch (err) {
+    if (err?.name !== "NotAllowedError") {
+      showError(err, "Could not share screen");
+    }
+  }
+});
+window.addEventListener("orbit:screen-share", e => {
+  $("call-screen-btn")?.classList.toggle("active-share", !!e.detail?.active);
 });
 $("hangup-btn").addEventListener("click", () =>
   endCall().catch(err => showError(err, "Could not end call"))
@@ -5302,6 +5317,7 @@ window.addEventListener("orbit:call-ended", () => {
   if ($("remote-audio")) $("remote-audio").srcObject = null;
   $("call-mute-btn").classList.remove("active-off");
   $("call-cam-btn").classList.remove("active-off");
+  $("call-screen-btn")?.classList.remove("active-share");
 });
 window.addEventListener("orbit:call-error", e => showError(e.detail, "Call error"));
 
