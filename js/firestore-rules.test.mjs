@@ -131,3 +131,12 @@ test("moderation rules cover mutes, reports, auditLog, and channel slowmode", ()
   assert.match(compactRules, /match \/cooldowns\/\{uid\}/);
   assert.match(compactRules, /allow update, delete: if false;/);
 });
+
+test("voiceSignals rules restrict mesh signaling to voice channels and participants", () => {
+  const signalFn = getRuleFunction("isValidVoiceSignal");
+  assert.match(signalFn, /isValidSdp\(data\.sdp, 'offer'\)/);
+  assert.match(signalFn, /isValidSdp\(data\.sdp, 'answer'\)/);
+  assert.match(signalFn, /isValidIceCandidate\(data\.candidate\)/);
+  assert.match(compactRules, /match \/voiceSignals\/\{signalId\}/);
+  assert.match(compactRules, /data\.type == 'voice'/);
+});

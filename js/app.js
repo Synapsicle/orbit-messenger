@@ -119,6 +119,12 @@ import {
   switchVideoInput
 } from "./calls.js";
 import {
+  connectVoiceChannelAudio,
+  disconnectVoiceChannelAudio,
+  setVoiceChannelDeafened,
+  setVoiceChannelMuted
+} from "./voice-channel.js";
+import {
   createCallTones,
   createSpeakingMonitor,
   formatCallDuration
@@ -2406,6 +2412,7 @@ async function toggleJoinVoiceChannel(channel) {
   }
   try {
     if (connectedVoice) {
+      await disconnectVoiceChannelAudio();
       await leaveVoiceChannel(connectedVoice.serverId, connectedVoice.channelId, currentUser.uid).catch(() => {});
     }
     await joinVoiceChannel(activeServer.id, channel.id, { ...profile, uid: currentUser.uid }, isLocalMuted);
@@ -2416,8 +2423,21 @@ async function toggleJoinVoiceChannel(channel) {
       channelName: channel.name
     };
     renderVoiceConnectedStrip();
+    await connectVoiceChannelAudio({
+      serverId: activeServer.id,
+      channelId: channel.id,
+      uid: currentUser.uid,
+      muted: isLocalMuted,
+      deafened: isLocalDeafened
+    });
     toast(`Joined voice channel ${channel.name}`, "success");
   } catch (err) {
+    await disconnectVoiceChannelAudio();
+    if (connectedVoice?.channelId === channel.id) {
+      await leaveVoiceChannel(connectedVoice.serverId, connectedVoice.channelId, currentUser.uid).catch(() => {});
+      connectedVoice = null;
+      renderVoiceConnectedStrip();
+    }
     showError(err, "Could not join voice channel");
   }
 }
@@ -4583,6 +4603,7 @@ document.querySelectorAll(".status-option[data-status]").forEach(btn => {
 $("mic-toggle-btn").addEventListener("click", () => {
   isLocalMuted = !isLocalMuted;
   $("mic-toggle-btn").classList.toggle("active-danger", isLocalMuted);
+  setVoiceChannelMuted(isLocalMuted);
   if (connectedVoice && profile) {
     updateVoiceState(connectedVoice.serverId, connectedVoice.channelId, currentUser.uid, { ...profile, uid: currentUser.uid }, isLocalMuted).catch(() => {});
   }
@@ -4593,12 +4614,14 @@ $("deafen-toggle-btn").addEventListener("click", () => {
   isLocalDeafened = !isLocalDeafened;
   $("deafen-toggle-btn").classList.toggle("active-danger", isLocalDeafened);
   if ($("remote-audio")) $("remote-audio").muted = isLocalDeafened;
+  setVoiceChannelDeafened(isLocalDeafened);
   toast(isLocalDeafened ? "Audio deafened." : "Audio undeafened.");
 });
 
 $("voice-disconnect-btn").addEventListener("click", async () => {
   if (!connectedVoice) return;
   try {
+    await disconnectVoiceChannelAudio();
     await leaveVoiceChannel(connectedVoice.serverId, connectedVoice.channelId, currentUser.uid);
     connectedVoice = null;
     renderVoiceConnectedStrip();
@@ -4611,6 +4634,7 @@ $("voice-disconnect-btn").addEventListener("click", async () => {
 $("signout-button").addEventListener("click", async () => {
   try {
     if (connectedVoice) {
+      await disconnectVoiceChannelAudio();
       await leaveVoiceChannel(connectedVoice.serverId, connectedVoice.channelId, currentUser.uid).catch(() => {});
     }
     await setPresence(currentUser.uid, "offline").catch(() => {});
@@ -5499,11 +5523,14 @@ onAuthStateChanged(auth, async user => {
   }
 });
 
+window.addEventListener("orbit:voice-error", e => showError(e.detail, "Voice channel error"));
+
 window.addEventListener("beforeunload", () => {
   saveDraft(currentTarget(), true);
   if (privatePreferencesDirty) savePrivatePreferences(privatePreferences, true);
   if (currentCallId()) endCall().catch(() => {});
   if (connectedVoice && currentUser) {
+    disconnectVoiceChannelAudio().catch(() => {});
     leaveVoiceChannel(connectedVoice.serverId, connectedVoice.channelId, currentUser.uid).catch(() => {});
   }
 });
