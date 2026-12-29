@@ -3241,7 +3241,13 @@ function openUserProfileModal() {
 
     const navMeta = document.createElement("p");
     navMeta.className = "settings-nav-meta";
-    navMeta.textContent = "Orbit Messenger is created and maintained by Synapsicle Studios.";
+    navMeta.textContent = "Orbit Messenger is created and maintained by Synapsicle Studios. ";
+    const kofiLink = document.createElement("a");
+    kofiLink.href = "https://ko-fi.com/synapsicle";
+    kofiLink.target = "_blank";
+    kofiLink.rel = "noopener noreferrer";
+    kofiLink.textContent = "Support on Ko-fi";
+    navMeta.append(kofiLink);
     nav.append(tabList, navMeta);
 
     const addPageHeading = (page, title, description) => {

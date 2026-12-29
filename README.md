@@ -127,4 +127,4 @@ After deploying `firestore.rules` and Hosting:
 
 ## Credits
 
-Orbit Messenger is created and maintained by **Synapsicle Studios**.
+Orbit Messenger is created and maintained by **Synapsicle Studios**. Support development on [Ko-fi](https://ko-fi.com/synapsicle).
