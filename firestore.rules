@@ -1420,6 +1420,160 @@ service cloud.firestore {
                             resource.data.toUid == request.auth.uid);
         }
       }
+
+      // -------------------------------------------------------------
+      // 7c. Community Identity: Progression, Endorsements & Dashboard
+      // -------------------------------------------------------------
+
+      match /progression/{uid} {
+        allow read: if isServerMember(serverId);
+
+        allow create: if isServerMember(serverId) &&
+                         request.auth.uid == uid &&
+                         request.resource.data.keys().hasAll([
+                           'uid', 'displayName', 'photoURL', 'xp', 'level',
+                           'messageCount', 'achievements', 'title',
+                           'seasonKey', 'lastXpAt', 'updatedAt'
+                         ]) &&
+                         request.resource.data.keys().hasOnly([
+                           'uid', 'displayName', 'photoURL', 'xp', 'level',
+                           'messageCount', 'achievements', 'title',
+                           'seasonKey', 'lastXpAt', 'updatedAt'
+                         ]) &&
+                         request.resource.data.uid == uid &&
+                         isNonEmptyString(request.resource.data.displayName, 1, 40) &&
+                         isValidOptionalUrl(request.resource.data.photoURL) &&
+                         request.resource.data.xp is int &&
+                         request.resource.data.xp >= 0 &&
+                         request.resource.data.xp <= 25 &&
+                         request.resource.data.level is int &&
+                         request.resource.data.level == 1 &&
+                         request.resource.data.messageCount is int &&
+                         request.resource.data.messageCount >= 0 &&
+                         request.resource.data.messageCount <= 1 &&
+                         request.resource.data.achievements is list &&
+                         request.resource.data.achievements.size() <= 20 &&
+                         request.resource.data.title is string &&
+                         request.resource.data.title.size() <= 32 &&
+                         isNonEmptyString(request.resource.data.seasonKey, 1, 16) &&
+                         request.resource.data.lastXpAt == request.time &&
+                         request.resource.data.updatedAt == request.time;
+
+        allow update: if isServerMember(serverId) &&
+                         request.auth.uid == uid &&
+                         request.resource.data.keys().hasAll([
+                           'uid', 'displayName', 'photoURL', 'xp', 'level',
+                           'messageCount', 'achievements', 'title',
+                           'seasonKey', 'lastXpAt', 'updatedAt'
+                         ]) &&
+                         request.resource.data.keys().hasOnly([
+                           'uid', 'displayName', 'photoURL', 'xp', 'level',
+                           'messageCount', 'achievements', 'title',
+                           'seasonKey', 'lastXpAt', 'updatedAt'
+                         ]) &&
+                         request.resource.data.uid == uid &&
+                         isNonEmptyString(request.resource.data.displayName, 1, 40) &&
+                         isValidOptionalUrl(request.resource.data.photoURL) &&
+                         request.resource.data.xp is int &&
+                         request.resource.data.xp >= resource.data.xp &&
+                         request.resource.data.xp <= resource.data.xp + 25 &&
+                         request.resource.data.level is int &&
+                         request.resource.data.level >= 1 &&
+                         request.resource.data.level <= 200 &&
+                         request.resource.data.messageCount is int &&
+                         request.resource.data.messageCount >= resource.data.messageCount &&
+                         request.resource.data.messageCount <= resource.data.messageCount + 1 &&
+                         request.resource.data.achievements is list &&
+                         request.resource.data.achievements.size() <= 20 &&
+                         request.resource.data.title is string &&
+                         request.resource.data.title.size() <= 32 &&
+                         isNonEmptyString(request.resource.data.seasonKey, 1, 16) &&
+                         request.resource.data.updatedAt == request.time &&
+                         (request.resource.data.xp == resource.data.xp ||
+                          (request.resource.data.lastXpAt == request.time &&
+                           request.time >= resource.data.lastXpAt + duration.value(45, 's')));
+
+        allow delete: if false;
+      }
+
+      match /endorsements/{endorsementId} {
+        allow read: if isServerMember(serverId);
+
+        allow create: if isServerMember(serverId) &&
+                         request.resource.data.keys().hasAll([
+                           'fromUid', 'toUid', 'toDisplayName', 'toPhotoURL',
+                           'reason', 'tag', 'createdAt'
+                         ]) &&
+                         request.resource.data.keys().hasOnly([
+                           'fromUid', 'toUid', 'toDisplayName', 'toPhotoURL',
+                           'reason', 'tag', 'createdAt'
+                         ]) &&
+                         request.resource.data.fromUid == request.auth.uid &&
+                         request.resource.data.fromUid != request.resource.data.toUid &&
+                         endorsementId == request.auth.uid + '_' + request.resource.data.toUid &&
+                         isNonEmptyString(request.resource.data.toUid, 1, 128) &&
+                         isNonEmptyString(request.resource.data.toDisplayName, 1, 40) &&
+                         isValidOptionalUrl(request.resource.data.toPhotoURL) &&
+                         request.resource.data.reason is string &&
+                         request.resource.data.reason.size() <= 160 &&
+                         request.resource.data.tag in ['helpful', 'creative', 'welcoming', 'leader'] &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update: if isServerMember(serverId) &&
+                         resource.data.fromUid == request.auth.uid &&
+                         request.resource.data.keys().hasAll([
+                           'fromUid', 'toUid', 'toDisplayName', 'toPhotoURL',
+                           'reason', 'tag', 'createdAt'
+                         ]) &&
+                         request.resource.data.keys().hasOnly([
+                           'fromUid', 'toUid', 'toDisplayName', 'toPhotoURL',
+                           'reason', 'tag', 'createdAt'
+                         ]) &&
+                         request.resource.data.fromUid == resource.data.fromUid &&
+                         request.resource.data.toUid == resource.data.toUid &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         isNonEmptyString(request.resource.data.toDisplayName, 1, 40) &&
+                         isValidOptionalUrl(request.resource.data.toPhotoURL) &&
+                         request.resource.data.reason is string &&
+                         request.resource.data.reason.size() <= 160 &&
+                         request.resource.data.tag in ['helpful', 'creative', 'welcoming', 'leader'];
+
+        allow delete: if isServerMember(serverId) &&
+                         (resource.data.fromUid == request.auth.uid ||
+                          hasServerPermission(serverId, 'manageMembers'));
+      }
+
+      match /config/{docId} {
+        allow read: if isServerMember(serverId);
+
+        allow create, update: if docId == 'dashboard' &&
+                                 hasServerPermission(serverId, 'manageServer') &&
+                                 request.resource.data.keys().hasAll([
+                                   'goalTitle', 'goalTarget', 'goalCurrent',
+                                   'showStats', 'showLeaderboard', 'showReputation',
+                                   'showAchievements', 'updatedAt'
+                                 ]) &&
+                                 request.resource.data.keys().hasOnly([
+                                   'goalTitle', 'goalTarget', 'goalCurrent',
+                                   'showStats', 'showLeaderboard', 'showReputation',
+                                   'showAchievements', 'updatedAt'
+                                 ]) &&
+                                 request.resource.data.goalTitle is string &&
+                                 request.resource.data.goalTitle.size() <= 80 &&
+                                 request.resource.data.goalTarget is int &&
+                                 request.resource.data.goalTarget >= 1 &&
+                                 request.resource.data.goalTarget <= 1000000 &&
+                                 request.resource.data.goalCurrent is int &&
+                                 request.resource.data.goalCurrent >= 0 &&
+                                 request.resource.data.goalCurrent <= 1000000 &&
+                                 request.resource.data.showStats is bool &&
+                                 request.resource.data.showLeaderboard is bool &&
+                                 request.resource.data.showReputation is bool &&
+                                 request.resource.data.showAchievements is bool &&
+                                 request.resource.data.updatedAt == request.time;
+
+        allow delete: if false;
+      }
     }
 
     // ===============================================================
