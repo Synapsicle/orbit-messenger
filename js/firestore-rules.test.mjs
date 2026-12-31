@@ -159,3 +159,12 @@ test("Orbit 2.0 Milestone 1 rules cover following, publicCommunities, and social
   assert.match(compactRules, /match \/comments\/\{commentId\}/);
   assert.match(compactRules, /match \/reactions\/\{uid\}/);
 });
+
+test("Orbit 2.0 Milestone 2 rules cover progression, endorsements, and dashboard config", () => {
+  assert.match(compactRules, /match \/progression\/\{uid\}/);
+  assert.match(compactRules, /duration\.value\(45, 's'\)/);
+  assert.match(compactRules, /match \/endorsements\/\{endorsementId\}/);
+  assert.match(compactRules, /endorsementId == request\.auth\.uid \+ '_' \+ request\.resource\.data\.toUid/);
+  assert.match(compactRules, /match \/config\/\{docId\}/);
+  assert.match(compactRules, /docId == 'dashboard'/);
+});

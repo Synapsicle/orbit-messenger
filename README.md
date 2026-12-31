@@ -15,6 +15,12 @@ A community-first social communication platform built with vanilla HTML/CSS/ES m
 - **Orbit Feed** (`js/feed.js`): Global social feed (`posts/{postId}`, `comments`, `reactions`) with text/image/GIF/media link posts, Global & Following modes, pagination, reactions, comments, and post edit/delete.
 - **Global Profiles 2.0 & Following** (`js/social.js`, `js/social.mjs`, `js/orbit-social-ui.js`): Optional profile backgrounds, avatar decoration rings, layout selector (`classic`/`compact`/`showcase`), interests, featured projects, public recent posts, and atomic follow/unfollow (`users/{uid}/following` & `followers`) kept separate from friendships.
 
+## Orbit 2.0 Milestone 2 — Community Identity
+
+- **Server Progression & XP** (`js/progression.mjs`, `js/progression.js`): Quarterly seasons, server XP with 60s anti-spam cooldown (`45s` enforced in Firestore rules), level curve, unlockable titles, achievements, and XP leaderboards (`servers/{serverId}/progression/{uid}`).
+- **Reputation** (`js/reputation.js`): Separate endorsement system (`servers/{serverId}/endorsements/{fromUid_toUid}`) with deterministic doc IDs to prevent duplicate farming and tags (`helpful`, `creative`, `welcoming`, `leader`).
+- **Community Dashboard** (`js/community-dashboard.js`): Accessible from the server dropdown with welcome section, community goal progress, stats, XP leaderboard, helpful member highlights, achievements, and admin widget customization (`servers/{serverId}/config/dashboard`).
+
 ## Features
 
 - **4-Column Discord Layout**: Server rail, channels/DM sidebar, flat grouped message stream, and toggleable member list.

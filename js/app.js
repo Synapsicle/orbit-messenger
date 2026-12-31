@@ -132,6 +132,8 @@ import {
 import { renderMarkdown, validateImageUrl } from "./markdown.js";
 import { getGiphyApiKey, searchGiphyGifs, setGiphyApiKey } from "./gifs.mjs";
 import { initOrbitSocialUI } from "./orbit-social-ui.js";
+import { openCommunityDashboardModal } from "./community-dashboard.js";
+import { awardMessageXp } from "./progression.js";
 import {
   createMessagePermalink,
   createPageRouteUrl,
@@ -4222,6 +4224,18 @@ $("server-menu-btn").addEventListener("click", e => {
 });
 
 $("menu-invite-btn").addEventListener("click", () => { closePopovers(); openInviteModal(); });
+$("menu-community-dashboard-btn")?.addEventListener("click", () => {
+  closePopovers();
+  if (!activeServer) return;
+  openCommunityDashboardModal({
+    getCurrentUser: () => currentUser,
+    getUsersCache: () => usersCache,
+    canManageServer: server => hasServerPermission("manageServer", server),
+    openModal,
+    toast,
+    showError
+  }, activeServer);
+});
 $("menu-discover-publish-btn")?.addEventListener("click", () => {
   closePopovers();
   if (activeServer) orbitSocial.openPublishCommunityModal(activeServer);
@@ -5100,6 +5114,15 @@ $("message-form").addEventListener("submit", async e => {
       imageURL,
       slowmodeSeconds: target.kind === "channel" ? activeChannel?.slowmodeSeconds || 0 : 0
     });
+    if (target.kind === "channel" && activeServer) {
+      awardMessageXp(activeServer.id, { ...profile, uid: currentUser.uid })
+        .then(res => {
+          if (res?.leveledUp) {
+            toast(`Level up! You reached Level ${res.level} in ${activeServer.name}!`, "success");
+          }
+        })
+        .catch(() => {});
+    }
     const visibleTarget = activeTarget();
     const sameTarget = visibleTarget &&
       targetPreferenceKey(visibleTarget) === targetPreferenceKey(target);
