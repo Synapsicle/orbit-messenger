@@ -932,6 +932,94 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/users/$(data.authorId)/followers/$(request.auth.uid)));
     }
 
+    function isValidChallenge(data) {
+      let fields = [
+        'title', 'description', 'kind', 'xpReward', 'target', 'progress',
+        'participants', 'status', 'createdBy', 'createdAt', 'endsAt'
+      ];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             isNonEmptyString(data.title, 2, 80) &&
+             data.description is string && data.description.size() <= 500 &&
+             data.kind in ['daily', 'weekly', 'group', 'server', 'seasonal'] &&
+             data.xpReward is int && data.xpReward >= 5 && data.xpReward <= 500 &&
+             data.target is int && data.target >= 1 && data.target <= 10000 &&
+             data.progress is int && data.progress >= 0 && data.progress <= data.target &&
+             data.participants is list && data.participants.size() <= 500 &&
+             data.status in ['active', 'completed', 'archived'] &&
+             isNonEmptyString(data.createdBy, 1, 128) &&
+             data.createdAt is timestamp &&
+             data.endsAt is timestamp;
+    }
+
+    function isValidServerEvent(data) {
+      let fields = [
+        'title', 'description', 'hostId', 'hostName', 'startsAt',
+        'recurrence', 'attendees', 'voiceChannelId', 'status', 'createdAt'
+      ];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             isNonEmptyString(data.title, 2, 80) &&
+             data.description is string && data.description.size() <= 500 &&
+             isNonEmptyString(data.hostId, 1, 128) &&
+             isNonEmptyString(data.hostName, 1, 40) &&
+             data.startsAt is timestamp &&
+             data.recurrence in ['none', 'daily', 'weekly', 'monthly'] &&
+             data.attendees is list && data.attendees.size() <= 500 &&
+             data.voiceChannelId is string && data.voiceChannelId.size() <= 128 &&
+             data.status in ['scheduled', 'cancelled', 'completed'] &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidForumThread(data) {
+      let fields = [
+        'title', 'body', 'category', 'tags', 'authorId', 'authorName',
+        'upvotes', 'replyCount', 'pinned', 'acceptedReplyId',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             isNonEmptyString(data.title, 3, 100) &&
+             isNonEmptyString(data.body, 1, 3000) &&
+             data.category in ['General', 'Help', 'Ideas', 'Showcase', 'Meta'] &&
+             data.tags is list && data.tags.size() <= 5 &&
+             isNonEmptyString(data.authorId, 1, 128) &&
+             isNonEmptyString(data.authorName, 1, 40) &&
+             data.upvotes is list && data.upvotes.size() <= 500 &&
+             data.replyCount is int && data.replyCount >= 0 && data.replyCount <= 100000 &&
+             data.pinned is bool &&
+             data.acceptedReplyId is string && data.acceptedReplyId.size() <= 128 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidForumReply(data) {
+      let fields = ['authorId', 'authorName', 'body', 'createdAt'];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             isNonEmptyString(data.authorId, 1, 128) &&
+             isNonEmptyString(data.authorName, 1, 40) &&
+             isNonEmptyString(data.body, 1, 1500) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidPoll(data) {
+      let fields = [
+        'question', 'options', 'votes', 'anonymous',
+        'status', 'createdBy', 'createdAt', 'closesAt'
+      ];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             isNonEmptyString(data.question, 3, 160) &&
+             data.options is list && data.options.size() >= 2 && data.options.size() <= 6 &&
+             data.votes is map && data.votes.size() <= 500 &&
+             data.anonymous is bool &&
+             data.status in ['open', 'closed'] &&
+             isNonEmptyString(data.createdBy, 1, 128) &&
+             data.createdAt is timestamp &&
+             data.closesAt is timestamp;
+    }
+
     // ===============================================================
     // 1. Users (Public profiles only — NO PII)
     // ===============================================================
@@ -1573,6 +1661,179 @@ service cloud.firestore {
                                  request.resource.data.updatedAt == request.time;
 
         allow delete: if false;
+      }
+
+      // -------------------------------------------------------------
+      // 7d. Community Engagement: Challenges, Events, Forums & Polls
+      // -------------------------------------------------------------
+
+      match /challenges/{challengeId} {
+        allow read: if isServerMember(serverId);
+
+        allow create: if hasServerPermission(serverId, 'manageServer') &&
+                         isValidChallenge(request.resource.data) &&
+                         request.resource.data.progress == 0 &&
+                         request.resource.data.participants.size() == 0 &&
+                         request.resource.data.createdBy == request.auth.uid &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update: if isServerMember(serverId) &&
+                         isValidChallenge(request.resource.data) &&
+                         areImmutableFieldsUnchanged([
+                           'kind', 'xpReward', 'target', 'createdBy', 'createdAt'
+                         ]) &&
+                         (
+                           (hasServerPermission(serverId, 'manageServer') &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['title', 'description', 'status', 'progress', 'endsAt'])) ||
+                           (request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['participants', 'progress']) &&
+                            request.resource.data.participants.size() <= 500 &&
+                            (request.resource.data.participants == resource.data.participants ||
+                             isOnlyCurrentUserReactionToggle(
+                               resource.data.participants,
+                               request.resource.data.participants
+                             )) &&
+                            request.resource.data.progress >= resource.data.progress &&
+                            request.resource.data.progress <= resource.data.progress + 1 &&
+                            request.resource.data.progress <= resource.data.target)
+                         );
+
+        allow delete: if hasServerPermission(serverId, 'manageServer');
+      }
+
+      match /events/{eventId} {
+        allow read: if isServerMember(serverId);
+
+        allow create: if isServerMember(serverId) &&
+                         isValidServerEvent(request.resource.data) &&
+                         request.resource.data.hostId == request.auth.uid &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update: if isServerMember(serverId) &&
+                         isValidServerEvent(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['hostId', 'hostName', 'createdAt']) &&
+                         (
+                           ((resource.data.hostId == request.auth.uid ||
+                             hasServerPermission(serverId, 'manageServer')) &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly([
+                                'title', 'description', 'startsAt',
+                                'recurrence', 'voiceChannelId', 'status'
+                              ])) ||
+                           (request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['attendees']) &&
+                            request.resource.data.attendees is list &&
+                            request.resource.data.attendees.size() <= 500 &&
+                            isOnlyCurrentUserReactionToggle(
+                              resource.data.attendees,
+                              request.resource.data.attendees
+                            ))
+                         );
+
+        allow delete: if isServerMember(serverId) &&
+                         (resource.data.hostId == request.auth.uid ||
+                          hasServerPermission(serverId, 'manageServer'));
+      }
+
+      match /forums/{threadId} {
+        allow read: if isServerMember(serverId);
+
+        allow create: if isServerMember(serverId) &&
+                         isValidForumThread(request.resource.data) &&
+                         request.resource.data.authorId == request.auth.uid &&
+                         request.resource.data.upvotes.size() == 0 &&
+                         request.resource.data.replyCount == 0 &&
+                         request.resource.data.pinned == false &&
+                         request.resource.data.acceptedReplyId == '' &&
+                         request.resource.data.createdAt == request.time &&
+                         request.resource.data.updatedAt == request.time;
+
+        allow update: if isServerMember(serverId) &&
+                         isValidForumThread(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['authorId', 'authorName', 'createdAt']) &&
+                         (!request.resource.data.diff(resource.data).affectedKeys()
+                            .hasAny(['updatedAt']) ||
+                          request.resource.data.updatedAt == request.time) &&
+                         (
+                           (resource.data.authorId == request.auth.uid &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly([
+                                'title', 'body', 'category', 'tags',
+                                'acceptedReplyId', 'updatedAt'
+                              ])) ||
+                           (hasServerPermission(serverId, 'manageMessages') &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['pinned', 'updatedAt'])) ||
+                           (request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['upvotes']) &&
+                            isOnlyCurrentUserReactionToggle(
+                              resource.data.upvotes,
+                              request.resource.data.upvotes
+                            )) ||
+                           (request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['replyCount']) &&
+                            math.abs(request.resource.data.replyCount - resource.data.replyCount) == 1)
+                         );
+
+        allow delete: if isServerMember(serverId) &&
+                         (resource.data.authorId == request.auth.uid ||
+                          hasServerPermission(serverId, 'manageMessages'));
+
+        match /replies/{replyId} {
+          allow read: if isServerMember(serverId);
+
+          allow create: if isServerMember(serverId) &&
+                           isValidForumReply(request.resource.data) &&
+                           request.resource.data.authorId == request.auth.uid &&
+                           request.resource.data.createdAt == request.time;
+
+          allow update: if false;
+
+          allow delete: if isServerMember(serverId) &&
+                           (resource.data.authorId == request.auth.uid ||
+                            hasServerPermission(serverId, 'manageMessages'));
+        }
+      }
+
+      match /polls/{pollId} {
+        allow read: if isServerMember(serverId);
+
+        allow create: if isServerMember(serverId) &&
+                         isValidPoll(request.resource.data) &&
+                         request.resource.data.votes.size() == 0 &&
+                         request.resource.data.status == 'open' &&
+                         request.resource.data.createdBy == request.auth.uid &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update: if isServerMember(serverId) &&
+                         isValidPoll(request.resource.data) &&
+                         areImmutableFieldsUnchanged([
+                           'question', 'options', 'anonymous',
+                           'createdBy', 'createdAt', 'closesAt'
+                         ]) &&
+                         (
+                           ((resource.data.createdBy == request.auth.uid ||
+                             hasServerPermission(serverId, 'manageServer')) &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['status']) &&
+                            request.resource.data.status == 'closed') ||
+                           (request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['votes']) &&
+                            request.resource.data.votes.diff(resource.data.votes).affectedKeys()
+                              .hasOnly([request.auth.uid]) &&
+                            resource.data.status == 'open' &&
+                            (!(request.auth.uid in request.resource.data.votes) ||
+                             (request.resource.data.votes[request.auth.uid] is int &&
+                              request.resource.data.votes[request.auth.uid] >= 0 &&
+                              request.resource.data.votes[request.auth.uid] < resource.data.options.size()) ||
+                             (request.resource.data.votes[request.auth.uid] is string &&
+                              request.resource.data.votes[request.auth.uid].size() <= 160)))
+                         );
+
+        allow delete: if isServerMember(serverId) &&
+                         (resource.data.createdBy == request.auth.uid ||
+                          hasServerPermission(serverId, 'manageServer'));
       }
     }
 

@@ -21,6 +21,12 @@ A community-first social communication platform built with vanilla HTML/CSS/ES m
 - **Reputation** (`js/reputation.js`): Separate endorsement system (`servers/{serverId}/endorsements/{fromUid_toUid}`) with deterministic doc IDs to prevent duplicate farming and tags (`helpful`, `creative`, `welcoming`, `leader`).
 - **Community Dashboard** (`js/community-dashboard.js`): Accessible from the server dropdown with welcome section, community goal progress, stats, XP leaderboard, helpful member highlights, achievements, and admin widget customization (`servers/{serverId}/config/dashboard`).
 
+## Orbit 2.0 Milestone 3 — Community Engagement
+
+- **Events** (`js/events.js`): Schedule one-time or recurring events with live countdown badges and RSVP toggles (`servers/{serverId}/events/{eventId}`).
+- **Challenges** (`js/challenges.js`): Daily, weekly, group, server-wide, and seasonal missions with progress tracking and XP rewards (`servers/{serverId}/challenges/{challengeId}`).
+- **Forums & Polls** (`js/engagement-hub.js`, `js/engagement.mjs`): Categorized forum threads with upvotes, pinning, and replies, plus public/anonymous community polls with live vote percentages (`servers/{serverId}/forums/{threadId}`, `servers/{serverId}/polls/{pollId}`).
+
 ## Features
 
 - **4-Column Discord Layout**: Server rail, channels/DM sidebar, flat grouped message stream, and toggleable member list.

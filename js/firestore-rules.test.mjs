@@ -168,3 +168,11 @@ test("Orbit 2.0 Milestone 2 rules cover progression, endorsements, and dashboard
   assert.match(compactRules, /match \/config\/\{docId\}/);
   assert.match(compactRules, /docId == 'dashboard'/);
 });
+
+test("Orbit 2.0 Milestone 3 rules cover challenges, events, forums, and polls", () => {
+  assert.match(compactRules, /match \/challenges\/\{challengeId\}/);
+  assert.match(compactRules, /match \/events\/\{eventId\}/);
+  assert.match(compactRules, /match \/forums\/\{threadId\}/);
+  assert.match(compactRules, /match \/replies\/\{replyId\}/);
+  assert.match(compactRules, /match \/polls\/\{pollId\}/);
+});
