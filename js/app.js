@@ -133,6 +133,7 @@ import { renderMarkdown, validateImageUrl } from "./markdown.js";
 import { getGiphyApiKey, searchGiphyGifs, setGiphyApiKey } from "./gifs.mjs";
 import { initOrbitSocialUI } from "./orbit-social-ui.js";
 import { openCommunityDashboardModal } from "./community-dashboard.js";
+import { openEngagementHubModal } from "./engagement-hub.js";
 import { awardMessageXp } from "./progression.js";
 import {
   createMessagePermalink,
@@ -4231,6 +4232,19 @@ $("menu-community-dashboard-btn")?.addEventListener("click", () => {
     getCurrentUser: () => currentUser,
     getUsersCache: () => usersCache,
     canManageServer: server => hasServerPermission("manageServer", server),
+    openModal,
+    toast,
+    showError
+  }, activeServer);
+});
+$("menu-community-hub-btn")?.addEventListener("click", () => {
+  closePopovers();
+  if (!activeServer) return;
+  openEngagementHubModal({
+    getCurrentUser: () => currentUser,
+    getProfile: () => profile,
+    canManageServer: server => hasServerPermission("manageServer", server),
+    canManageMessages: server => hasServerPermission("manageMessages", server),
     openModal,
     toast,
     showError
