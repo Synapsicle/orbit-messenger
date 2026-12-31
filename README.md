@@ -1,6 +1,19 @@
-# Orbit Messenger 1.0
+# Orbit Messenger — 2.0 (Milestone 1: Social Foundation)
 
-A Discord-inspired real-time messaging app built with vanilla HTML/CSS/ES modules and **Firebase** (Authentication, Cloud Firestore, Hosting, and WebRTC signaling).
+**Orbit — A universe of communities. Connect. Discover. Create. Belong.**
+
+A community-first social communication platform built with vanilla HTML/CSS/ES modules and **Firebase** (Authentication, Cloud Firestore, Hosting, and WebRTC signaling).
+
+**Live Deployments:**
+- **Netlify:** https://orbit-messenger-mldq.netlify.app
+- **Vercel:** https://orbit-messenger-team.vercel.app
+
+## Orbit 2.0 Milestone 1 — Social Foundation
+
+- **Expanded Navigation**: Top-level **Home**, **Discover**, **Feed**, and **Profile** views alongside existing **Communities** (servers/channels), **Messages** (DMs/groups), voice calls, and settings.
+- **Orbit Discover** (`js/discover.js`): Public community directory (`publicCommunities/{serverId}`) with categories, tags, search, Trending/Featured/Recent sorting, previews, and join/open actions. Private servers stay completely hidden.
+- **Orbit Feed** (`js/feed.js`): Global social feed (`posts/{postId}`, `comments`, `reactions`) with text/image/GIF/media link posts, Global & Following modes, pagination, reactions, comments, and post edit/delete.
+- **Global Profiles 2.0 & Following** (`js/social.js`, `js/social.mjs`, `js/orbit-social-ui.js`): Optional profile backgrounds, avatar decoration rings, layout selector (`classic`/`compact`/`showcase`), interests, featured projects, public recent posts, and atomic follow/unfollow (`users/{uid}/following` & `followers`) kept separate from friendships.
 
 ## Features
 

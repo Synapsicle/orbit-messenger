@@ -27,6 +27,23 @@ service cloud.firestore {
     //   - createdAt: timestamp (required, immutable, == request.time on create)
     //   - updatedAt: timestamp (required, == request.time on create and when modified)
     //   - statusEmoji: string (optional, 0..16 chars)
+    //   - interests: list<string> (optional, <= 12 items)
+    //   - backgroundURL: string (optional, "" or http(s):// <= 2048 chars)
+    //   - decoration: string (optional, '' | aurora | halo | spark | sunset | cosmic | emerald)
+    //   - profileLayout: string (optional, classic | compact | showcase)
+    //   - featuredProjects: list<map> (optional, <= 6 items)
+    //
+    // Subcollections: users/{uid}/following/{targetId}
+    //                 users/{uid}/followers/{followerId}
+    // Purpose: Public social graph edges (uid, createdAt).
+    //
+    // Collection: publicCommunities/{serverId}
+    // Purpose: Public discoverable directory mirroring opt-in server metadata.
+    //
+    // Collection: posts/{postId}
+    // Subcollections: posts/{postId}/comments/{commentId}
+    //                 posts/{postId}/reactions/{uid}
+    // Purpose: Global social feed posts, comments, and emoji reactions.
     //
     // Subcollection: servers/{serverId}/roles/{roleId}
     // Purpose: Owner-managed custom role definitions and explicit permissions.
@@ -367,7 +384,11 @@ service cloud.firestore {
         'lastSeen', 'createdAt', 'updatedAt'
       ];
       return data.keys().hasAll(fields) &&
-             data.keys().hasOnly(fields.concat(['theme', 'customTheme', 'statusEmoji'])) &&
+             data.keys().hasOnly(fields.concat([
+               'theme', 'customTheme', 'statusEmoji',
+               'interests', 'backgroundURL', 'decoration',
+               'profileLayout', 'featuredProjects'
+             ])) &&
              data.uid == uid &&
              isNonEmptyString(data.uid, 1, 128) &&
              isValidUsernameFormat(data.username) &&
@@ -384,6 +405,15 @@ service cloud.firestore {
              (!('customTheme' in data) || isValidCustomTheme(data.customTheme)) &&
              (!('statusEmoji' in data) ||
               (data.statusEmoji is string && data.statusEmoji.size() <= 16)) &&
+             (!('interests' in data) ||
+              (data.interests is list && data.interests.size() <= 12)) &&
+             (!('backgroundURL' in data) || isValidOptionalUrl(data.backgroundURL)) &&
+             (!('decoration' in data) ||
+              data.decoration in ['', 'aurora', 'halo', 'spark', 'sunset', 'cosmic', 'emerald']) &&
+             (!('profileLayout' in data) ||
+              data.profileLayout in ['classic', 'compact', 'showcase']) &&
+             (!('featuredProjects' in data) ||
+              (data.featuredProjects is list && data.featuredProjects.size() <= 6)) &&
              (data.get('theme', 'dark') != 'custom' || 'customTheme' in data) &&
              data.lastSeen is timestamp &&
              data.createdAt is timestamp &&
@@ -835,6 +865,73 @@ service cloud.firestore {
              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned']);
     }
 
+    function isValidPublicCommunity(data, serverId) {
+      let fields = [
+        'serverId', 'name', 'description', 'iconURL', 'iconColor',
+        'category', 'tags', 'memberCount', 'inviteCode', 'ownerId',
+        'featured', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(fields) &&
+             data.keys().hasOnly(fields) &&
+             data.serverId == serverId &&
+             isNonEmptyString(data.name, 2, 60) &&
+             data.description is string && data.description.size() <= 240 &&
+             isValidOptionalUrl(data.iconURL) &&
+             isValidHexColor(data.iconColor) &&
+             data.category in [
+               'General', 'Gaming', 'Tech', 'Art', 'Music',
+               'Education', 'Creators', 'Other'
+             ] &&
+             data.tags is list && data.tags.size() <= 6 &&
+             data.memberCount is int &&
+             data.memberCount >= 1 &&
+             data.memberCount <= 100000 &&
+             isValidInviteCode(data.inviteCode) &&
+             isNonEmptyString(data.ownerId, 1, 128) &&
+             data.featured is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidPost(data) {
+      let required = [
+        'authorId', 'authorUsername', 'authorDisplayName', 'authorPhotoURL',
+        'text', 'imageURL', 'mediaLink', 'kind', 'visibility',
+        'serverId', 'serverName', 'commentCount', 'reactionCount',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(required) &&
+             data.keys().hasOnly(required.concat(['editedAt'])) &&
+             isNonEmptyString(data.authorId, 1, 128) &&
+             isNonEmptyString(data.authorUsername, 1, 30) &&
+             isNonEmptyString(data.authorDisplayName, 1, 40) &&
+             isValidOptionalUrl(data.authorPhotoURL) &&
+             data.text is string && data.text.size() <= 2000 &&
+             isValidOptionalUrl(data.imageURL) &&
+             isValidOptionalUrl(data.mediaLink) &&
+             (data.text.size() > 0 || data.imageURL.size() > 0 || data.mediaLink.size() > 0) &&
+             data.kind in ['post', 'announcement', 'achievement', 'showcase', 'event'] &&
+             data.visibility in ['public', 'followers'] &&
+             data.serverId is string && data.serverId.size() <= 128 &&
+             data.serverName is string && data.serverName.size() <= 60 &&
+             data.commentCount is int &&
+             data.commentCount >= 0 &&
+             data.commentCount <= 100000 &&
+             data.reactionCount is int &&
+             data.reactionCount >= 0 &&
+             data.reactionCount <= 100000 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             (!('editedAt' in data) || data.editedAt == null || data.editedAt is timestamp);
+    }
+
+    function canReadPost(data) {
+      return isAuthenticated() &&
+             (data.visibility == 'public' ||
+              data.authorId == request.auth.uid ||
+              exists(/databases/$(database)/documents/users/$(data.authorId)/followers/$(request.auth.uid)));
+    }
+
     // ===============================================================
     // 1. Users (Public profiles only — NO PII)
     // ===============================================================
@@ -864,6 +961,42 @@ service cloud.firestore {
                          !existsAfter(usernamePath(resource.data.username))));
 
       allow delete: if false;
+
+      // -------------------------------------------------------------
+      // 1b. Following System
+      // -------------------------------------------------------------
+
+      match /following/{targetId} {
+        allow read: if isAuthenticated();
+
+        allow create: if isOwner(uid) &&
+                         uid != targetId &&
+                         request.resource.data.keys().hasAll(['uid', 'createdAt']) &&
+                         request.resource.data.keys().hasOnly(['uid', 'createdAt']) &&
+                         request.resource.data.uid == targetId &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isOwner(uid);
+      }
+
+      match /followers/{followerId} {
+        allow read: if isAuthenticated();
+
+        allow create: if isAuthenticated() &&
+                         request.auth.uid == followerId &&
+                         followerId != uid &&
+                         request.resource.data.keys().hasAll(['uid', 'createdAt']) &&
+                         request.resource.data.keys().hasOnly(['uid', 'createdAt']) &&
+                         request.resource.data.uid == followerId &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isAuthenticated() &&
+                         (request.auth.uid == followerId || request.auth.uid == uid);
+      }
     }
 
     // Private drafts, saved-message references, and account-scoped UI metadata.
@@ -1494,7 +1627,117 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // 13. Default Deny Catch-All
+    // 13. Public Community Directory (Discover)
+    // ===============================================================
+
+    match /publicCommunities/{serverId} {
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated() &&
+                       hasServerPermission(serverId, 'manageServer') &&
+                       isValidPublicCommunity(request.resource.data, serverId) &&
+                       request.resource.data.featured == false &&
+                       request.resource.data.ownerId == get(serverPath(serverId)).data.ownerId &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time;
+
+      allow update: if isAuthenticated() &&
+                       hasServerPermission(serverId, 'manageServer') &&
+                       isValidPublicCommunity(request.resource.data, serverId) &&
+                       areImmutableFieldsUnchanged(['serverId', 'ownerId', 'createdAt', 'featured']) &&
+                       request.resource.data.updatedAt == request.time;
+
+      allow delete: if isAuthenticated() &&
+                       hasServerPermission(serverId, 'manageServer');
+    }
+
+    // ===============================================================
+    // 14. Global Social Feed (Posts, Comments & Reactions)
+    // ===============================================================
+
+    match /posts/{postId} {
+      allow read: if canReadPost(resource.data);
+
+      allow create: if isAuthenticated() &&
+                       isValidPost(request.resource.data) &&
+                       request.resource.data.authorId == request.auth.uid &&
+                       request.resource.data.commentCount == 0 &&
+                       request.resource.data.reactionCount == 0 &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time;
+
+      allow update: if isAuthenticated() &&
+                       isValidPost(request.resource.data) &&
+                       (
+                         // Author editing post content/visibility.
+                         (resource.data.authorId == request.auth.uid &&
+                          areImmutableFieldsUnchanged([
+                            'authorId', 'authorUsername', 'authorDisplayName',
+                            'authorPhotoURL', 'kind', 'serverId', 'serverName',
+                            'commentCount', 'reactionCount', 'createdAt'
+                          ]) &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['text', 'imageURL', 'mediaLink', 'visibility', 'editedAt', 'updatedAt']) &&
+                          request.resource.data.updatedAt == request.time &&
+                          request.resource.data.editedAt == request.time) ||
+
+                         // Any authenticated user who can read the post incrementing/decrementing commentCount by 1.
+                         (canReadPost(resource.data) &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['commentCount']) &&
+                          math.abs(request.resource.data.commentCount - resource.data.commentCount) == 1) ||
+
+                         // Any authenticated user who can read the post incrementing/decrementing reactionCount by 1.
+                         (canReadPost(resource.data) &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['reactionCount']) &&
+                          math.abs(request.resource.data.reactionCount - resource.data.reactionCount) == 1)
+                       );
+
+      allow delete: if isAuthenticated() &&
+                       resource.data.authorId == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow read: if isAuthenticated();
+
+        allow create: if isAuthenticated() &&
+                         request.resource.data.keys().hasAll([
+                           'authorId', 'authorDisplayName', 'authorUsername',
+                           'authorPhotoURL', 'text', 'createdAt'
+                         ]) &&
+                         request.resource.data.keys().hasOnly([
+                           'authorId', 'authorDisplayName', 'authorUsername',
+                           'authorPhotoURL', 'text', 'createdAt'
+                         ]) &&
+                         request.resource.data.authorId == request.auth.uid &&
+                         isNonEmptyString(request.resource.data.authorUsername, 1, 30) &&
+                         isNonEmptyString(request.resource.data.authorDisplayName, 1, 40) &&
+                         isValidOptionalUrl(request.resource.data.authorPhotoURL) &&
+                         isNonEmptyString(request.resource.data.text, 1, 600) &&
+                         request.resource.data.createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isAuthenticated() &&
+                         resource.data.authorId == request.auth.uid;
+      }
+
+      match /reactions/{uid} {
+        allow read: if isAuthenticated();
+
+        allow create, update: if isOwner(uid) &&
+                                 request.resource.data.keys().hasAll(['uid', 'emoji', 'createdAt']) &&
+                                 request.resource.data.keys().hasOnly(['uid', 'emoji', 'createdAt']) &&
+                                 request.resource.data.uid == uid &&
+                                 request.resource.data.emoji in ['❤️', '🔥', '🚀', '👏', '😂', '✨'] &&
+                                 request.resource.data.createdAt == request.time;
+
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // ===============================================================
+    // 15. Default Deny Catch-All
     // ===============================================================
 
     match /{document=**} {

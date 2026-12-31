@@ -131,6 +131,7 @@ import {
 } from "./call-ui.mjs";
 import { renderMarkdown, validateImageUrl } from "./markdown.js";
 import { getGiphyApiKey, searchGiphyGifs, setGiphyApiKey } from "./gifs.mjs";
+import { initOrbitSocialUI } from "./orbit-social-ui.js";
 import {
   createMessagePermalink,
   createPageRouteUrl,
@@ -818,6 +819,7 @@ function renderChannels() {
   $("add-voice-channel-btn").classList.toggle("hidden", !canManageChannels);
   $("menu-create-channel-btn").classList.toggle("hidden", !canManageChannels);
   $("menu-server-settings-btn").classList.toggle("hidden", !canManageServer);
+  $("menu-discover-publish-btn")?.classList.toggle("hidden", !canManageServer);
   const canViewReports = hasServerPermission("manageMessages", activeServer) || hasServerPermission("manageMembers", activeServer);
   const canViewModLog = canViewReports || hasServerPermission("manageServer", activeServer);
   $("menu-manage-roles-btn").classList.toggle("hidden", activeServer?.ownerId !== currentUser?.uid);
@@ -2187,6 +2189,12 @@ function openHome() {
   $("nav-friends-btn").classList.add("active");
 
   $("welcome-panel").classList.remove("hidden");
+  $("discover-panel")?.classList.add("hidden");
+  $("feed-panel")?.classList.add("hidden");
+  $("profile-panel")?.classList.add("hidden");
+  $("nav-discover-btn")?.classList.remove("active");
+  $("nav-feed-btn")?.classList.remove("active");
+  $("nav-profile-btn")?.classList.remove("active");
   $("chat-panel").classList.add("hidden");
   $("call-actions").classList.add("hidden");
   $("pinned-btn").classList.add("hidden");
@@ -2229,6 +2237,12 @@ async function openConversation(conv) {
   }
 
   $("welcome-panel").classList.add("hidden");
+  $("discover-panel")?.classList.add("hidden");
+  $("feed-panel")?.classList.add("hidden");
+  $("profile-panel")?.classList.add("hidden");
+  $("nav-discover-btn")?.classList.remove("active");
+  $("nav-feed-btn")?.classList.remove("active");
+  $("nav-profile-btn")?.classList.remove("active");
   $("chat-panel").classList.remove("hidden");
   $("call-actions").classList.toggle("hidden", isGroup);
   $("pinned-btn").classList.remove("hidden");
@@ -2382,6 +2396,12 @@ function selectTextChannel(channel) {
   saveDraft();
   activeChannel = channel;
   $("welcome-panel").classList.add("hidden");
+  $("discover-panel")?.classList.add("hidden");
+  $("feed-panel")?.classList.add("hidden");
+  $("profile-panel")?.classList.add("hidden");
+  $("nav-discover-btn")?.classList.remove("active");
+  $("nav-feed-btn")?.classList.remove("active");
+  $("nav-profile-btn")?.classList.remove("active");
   $("chat-panel").classList.remove("hidden");
   $("call-actions").classList.add("hidden");
   $("pinned-btn").classList.remove("hidden");
@@ -4202,6 +4222,10 @@ $("server-menu-btn").addEventListener("click", e => {
 });
 
 $("menu-invite-btn").addEventListener("click", () => { closePopovers(); openInviteModal(); });
+$("menu-discover-publish-btn")?.addEventListener("click", () => {
+  closePopovers();
+  if (activeServer) orbitSocial.openPublishCommunityModal(activeServer);
+});
 $("menu-create-channel-btn").addEventListener("click", () => { closePopovers(); openCreateChannelModal("text"); });
 $("menu-server-settings-btn").addEventListener("click", () => { closePopovers(); openServerSettingsModal(); });
 $("menu-manage-roles-btn").addEventListener("click", () => {
@@ -5658,6 +5682,80 @@ onAuthStateChanged(auth, async user => {
 });
 
 window.addEventListener("orbit:voice-error", e => showError(e.detail, "Voice channel error"));
+
+function showOrbitStagePanel(panel) {
+  const isHome = panel === "home";
+  const isDiscover = panel === "discover";
+  const isFeed = panel === "feed";
+  const isProfile = panel === "profile";
+  const isChat = panel === "chat";
+
+  $("welcome-panel")?.classList.toggle("hidden", !isHome);
+  $("discover-panel")?.classList.toggle("hidden", !isDiscover);
+  $("feed-panel")?.classList.toggle("hidden", !isFeed);
+  $("profile-panel")?.classList.toggle("hidden", !isProfile);
+  $("chat-panel")?.classList.toggle("hidden", !isChat);
+  $("member-sidebar")?.classList.toggle("hidden", !isChat || viewMode !== "server" || !memberListOpen);
+
+  $("nav-friends-btn")?.classList.toggle("active", isHome);
+  $("nav-discover-btn")?.classList.toggle("active", isDiscover);
+  $("nav-feed-btn")?.classList.toggle("active", isFeed);
+  $("nav-profile-btn")?.classList.toggle("active", isProfile);
+
+  if (isDiscover) {
+    $("chat-title").textContent = "Discover";
+    $("chat-subtitle").textContent = "Explore public communities across Orbit.";
+    $("call-actions")?.classList.add("hidden");
+    $("pinned-btn")?.classList.add("hidden");
+    $("members-toggle-btn")?.classList.add("hidden");
+    $("channel-search-wrap")?.classList.add("hidden");
+    setMobileNav(false);
+  } else if (isFeed) {
+    $("chat-title").textContent = "Feed";
+    $("chat-subtitle").textContent = "Updates, showcases, and community moments.";
+    $("call-actions")?.classList.add("hidden");
+    $("pinned-btn")?.classList.add("hidden");
+    $("members-toggle-btn")?.classList.add("hidden");
+    $("channel-search-wrap")?.classList.add("hidden");
+    setMobileNav(false);
+  } else if (isProfile) {
+    $("chat-title").textContent = "Profile";
+    $("chat-subtitle").textContent = "Global Orbit identity and public activity.";
+    $("call-actions")?.classList.add("hidden");
+    $("pinned-btn")?.classList.add("hidden");
+    $("members-toggle-btn")?.classList.add("hidden");
+    $("channel-search-wrap")?.classList.add("hidden");
+    setMobileNav(false);
+  }
+}
+
+const orbitSocial = initOrbitSocialUI({
+  getCurrentUser: () => currentUser,
+  getProfile: () => profile,
+  getServers: () => servers,
+  getUsersCache: () => usersCache,
+  openServer,
+  joinByInviteCode: code => joinServerByInvite(code, currentUser.uid),
+  leaveCommunity: server => leaveServer(server, currentUser.uid),
+  showPanel: showOrbitStagePanel,
+  toast,
+  showError,
+  openModal,
+  confirmAction,
+  fallbackAvatar,
+  renderMarkdown,
+  openImageLightbox,
+  onProfileUpdated: extras => {
+    if (profile) {
+      profile = { ...profile, ...extras };
+      usersCache.set(currentUser.uid, profile);
+    }
+  }
+});
+
+$("nav-discover-btn")?.addEventListener("click", () => orbitSocial.openDiscover());
+$("nav-feed-btn")?.addEventListener("click", () => orbitSocial.openFeed());
+$("nav-profile-btn")?.addEventListener("click", () => orbitSocial.openProfile(currentUser?.uid));
 
 window.addEventListener("beforeunload", () => {
   saveDraft(currentTarget(), true);
