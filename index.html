@@ -67,6 +67,7 @@
         </button>
         <div id="server-dropdown" class="dropdown-menu hidden" role="menu">
           <button id="menu-invite-btn" class="dropdown-item accent" role="menuitem">Invite People</button>
+          <button id="menu-discover-publish-btn" class="dropdown-item hidden" role="menuitem">Publish to Discover</button>
           <button id="menu-create-channel-btn" class="dropdown-item" role="menuitem">Create Channel</button>
           <button id="menu-server-settings-btn" class="dropdown-item" role="menuitem">Server Settings</button>
           <button id="menu-manage-roles-btn" class="dropdown-item hidden" role="menuitem">Manage Roles</button>
@@ -85,10 +86,28 @@
           <div class="nav-quick-links">
             <button id="nav-friends-btn" class="nav-row active">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
-                <path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+                <polyline points="9 22 9 12 15 12 15 22"/>
               </svg>
-              <span>Friends &amp; People</span>
+              <span>Home</span>
+            </button>
+            <button id="nav-discover-btn" class="nav-row" type="button">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
+              </svg>
+              <span>Discover</span>
+            </button>
+            <button id="nav-feed-btn" class="nav-row" type="button">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>
+              </svg>
+              <span>Feed</span>
+            </button>
+            <button id="nav-profile-btn" class="nav-row" type="button">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+              </svg>
+              <span>Profile</span>
             </button>
             <button id="new-group-btn" class="nav-row">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -284,8 +303,8 @@
       <!-- Home / People Finder View -->
       <section id="welcome-panel" class="home-view">
         <div class="home-hero">
-          <h2>Find People &amp; Jump In</h2>
-          <p>Search by username or display name to open a DM, or use the <strong>＋</strong> button on the far left to launch a server.</p>
+          <h2>Orbit — A Universe of Communities</h2>
+          <p>Connect, discover public communities, share on the feed, or jump straight into a server or DM.</p>
           <div class="home-search-bar">
             <input id="people-search" class="field" type="search" placeholder="Search by @username or name…" autocomplete="off">
           </div>
@@ -298,6 +317,71 @@
             <button id="home-new-group-btn" class="btn btn-secondary">New Group DM</button>
           </div>
         </div>
+      </section>
+
+      <!-- Discover View -->
+      <section id="discover-panel" class="orbit-view hidden" aria-label="Discover communities">
+        <div class="orbit-view-inner">
+          <div class="orbit-view-hero">
+            <h2>Discover Communities</h2>
+            <p>Explore public communities across Orbit. Private servers stay completely hidden.</p>
+            <div class="discover-controls">
+              <input id="discover-search-input" class="field" type="search" placeholder="Search communities or tags…" autocomplete="off">
+              <select id="discover-sort-select" class="field" aria-label="Sort communities">
+                <option value="trending">Trending</option>
+                <option value="featured">Featured</option>
+                <option value="recent">Recently Added</option>
+              </select>
+              <button id="discover-refresh-btn" class="btn btn-secondary" type="button">Refresh</button>
+            </div>
+            <div id="discover-categories" class="orbit-chip-row"></div>
+          </div>
+          <div id="discover-grid" class="community-grid"></div>
+        </div>
+      </section>
+
+      <!-- Global Feed View -->
+      <section id="feed-panel" class="orbit-view hidden" aria-label="Orbit Feed">
+        <div class="orbit-view-inner feed-container">
+          <div class="feed-header-row">
+            <div>
+              <h2>Orbit Feed</h2>
+              <p class="muted-note">Share updates, GIFs, showcases, and announcements.</p>
+            </div>
+            <div class="feed-mode-toggle" role="tablist">
+              <button id="feed-mode-all" class="orbit-chip active" type="button" role="tab">Global</button>
+              <button id="feed-mode-following" class="orbit-chip" type="button" role="tab">Following</button>
+            </div>
+          </div>
+          <form id="feed-composer-form" class="feed-composer">
+            <textarea id="feed-post-text" class="field" rows="3" maxlength="2000" placeholder="Share something with the Orbit universe…"></textarea>
+            <div class="feed-composer-row">
+              <input id="feed-post-image" class="field" type="url" placeholder="Image or GIF URL (optional)">
+              <input id="feed-post-link" class="field" type="url" placeholder="External link (optional)">
+            </div>
+            <div class="feed-composer-row">
+              <select id="feed-post-kind" class="field" aria-label="Post type">
+                <option value="post">Update</option>
+                <option value="announcement">Announcement</option>
+                <option value="achievement">Achievement</option>
+                <option value="showcase">Showcase</option>
+                <option value="event">Event</option>
+              </select>
+              <select id="feed-post-visibility" class="field" aria-label="Post visibility">
+                <option value="public">Public</option>
+                <option value="followers">Followers only</option>
+              </select>
+              <button id="feed-submit-btn" class="btn btn-primary" type="submit">Post</button>
+            </div>
+          </form>
+          <div id="feed-list" class="feed-list"></div>
+          <button id="feed-load-more-btn" class="btn btn-secondary hidden" type="button">Load More</button>
+        </div>
+      </section>
+
+      <!-- Global Profile 2.0 View -->
+      <section id="profile-panel" class="orbit-view hidden" aria-label="Orbit Profile">
+        <div id="profile-view-body" class="orbit-view-inner"></div>
       </section>
 
       <!-- Chat Stream View -->

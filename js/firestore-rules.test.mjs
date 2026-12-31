@@ -140,3 +140,22 @@ test("voiceSignals rules restrict mesh signaling to voice channels and participa
   assert.match(compactRules, /match \/voiceSignals\/\{signalId\}/);
   assert.match(compactRules, /data\.type == 'voice'/);
 });
+
+test("Orbit 2.0 Milestone 1 rules cover following, publicCommunities, and social feed", () => {
+  assert.match(getRuleFunction("isValidUser"), /interests/);
+  assert.match(getRuleFunction("isValidUser"), /backgroundURL/);
+  assert.match(getRuleFunction("isValidUser"), /profileLayout/);
+  assert.match(compactRules, /match \/following\/\{targetId\}/);
+  assert.match(compactRules, /match \/followers\/\{followerId\}/);
+
+  const pubFn = getRuleFunction("isValidPublicCommunity");
+  assert.match(pubFn, /data\.category in \[\s*'General'/);
+  assert.match(compactRules, /match \/publicCommunities\/\{serverId\}/);
+
+  const postFn = getRuleFunction("isValidPost");
+  assert.match(postFn, /data\.visibility in \['public', 'followers'\]/);
+  assert.match(getRuleFunction("canReadPost"), /followers/);
+  assert.match(compactRules, /match \/posts\/\{postId\}/);
+  assert.match(compactRules, /match \/comments\/\{commentId\}/);
+  assert.match(compactRules, /match \/reactions\/\{uid\}/);
+});
