@@ -176,3 +176,12 @@ test("Orbit 2.0 Milestone 3 rules cover challenges, events, forums, and polls", 
   assert.match(compactRules, /match \/replies\/\{replyId\}/);
   assert.match(compactRules, /match \/polls\/\{pollId\}/);
 });
+
+test("Orbit 2.0 Milestones 4-6 rules cover showcases, moments, economy, proposals, and applications", () => {
+  assert.match(compactRules, /match \/showcases\/\{projectId\}/);
+  assert.match(compactRules, /match \/moments\/\{momentId\}/);
+  assert.match(compactRules, /match \/economy\/\{uid\}/);
+  assert.match(compactRules, /match \/shopItems\/\{itemId\}/);
+  assert.match(compactRules, /match \/proposals\/\{proposalId\}/);
+  assert.match(compactRules, /match \/applications\/\{appId\}/);
+});
