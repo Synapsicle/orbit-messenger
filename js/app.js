@@ -133,6 +133,10 @@ import { renderMarkdown, validateImageUrl } from "./markdown.js";
 import { getGiphyApiKey, searchGiphyGifs, setGiphyApiKey } from "./gifs.mjs";
 import { initOrbitSocialUI } from "./orbit-social-ui.js";
 import { openCommunityDashboardModal } from "./community-dashboard.js";
+import { openEngagementHubModal } from "./engagement-hub.js";
+import { openCreationHubModal } from "./showcase.js";
+import { openEconomyModal } from "./economy.js";
+import { openGovernanceModal } from "./governance.js";
 import { awardMessageXp } from "./progression.js";
 import {
   createMessagePermalink,
@@ -4236,6 +4240,55 @@ $("menu-community-dashboard-btn")?.addEventListener("click", () => {
     showError
   }, activeServer);
 });
+$("menu-community-hub-btn")?.addEventListener("click", () => {
+  closePopovers();
+  if (!activeServer) return;
+  openEngagementHubModal({
+    getCurrentUser: () => currentUser,
+    getProfile: () => profile,
+    canManageServer: server => hasServerPermission("manageServer", server),
+    canManageMessages: server => hasServerPermission("manageMessages", server),
+    openModal,
+    toast,
+    showError
+  }, activeServer);
+});
+$("menu-creation-btn")?.addEventListener("click", () => {
+  closePopovers();
+  if (!activeServer) return;
+  openCreationHubModal({
+    getCurrentUser: () => currentUser,
+    getProfile: () => profile,
+    canManageMessages: server => hasServerPermission("manageMessages", server),
+    openModal,
+    toast,
+    showError
+  }, activeServer, "showcase");
+});
+$("menu-economy-btn")?.addEventListener("click", () => {
+  closePopovers();
+  if (!activeServer) return;
+  openEconomyModal({
+    getCurrentUser: () => currentUser,
+    canManageServer: server => hasServerPermission("manageServer", server),
+    openModal,
+    toast,
+    showError
+  }, activeServer);
+});
+$("menu-governance-btn")?.addEventListener("click", () => {
+  closePopovers();
+  if (!activeServer) return;
+  openGovernanceModal({
+    getCurrentUser: () => currentUser,
+    getProfile: () => profile,
+    canManageServer: server => hasServerPermission("manageServer", server),
+    canManageMembers: server => hasServerPermission("manageMembers", server),
+    openModal,
+    toast,
+    showError
+  }, activeServer);
+});
 $("menu-discover-publish-btn")?.addEventListener("click", () => {
   closePopovers();
   if (activeServer) orbitSocial.openPublishCommunityModal(activeServer);
@@ -5779,6 +5832,16 @@ const orbitSocial = initOrbitSocialUI({
 $("nav-discover-btn")?.addEventListener("click", () => orbitSocial.openDiscover());
 $("nav-feed-btn")?.addEventListener("click", () => orbitSocial.openFeed());
 $("nav-profile-btn")?.addEventListener("click", () => orbitSocial.openProfile(currentUser?.uid));
+$("nav-showcase-btn")?.addEventListener("click", () => {
+  openCreationHubModal({
+    getCurrentUser: () => currentUser,
+    getProfile: () => profile,
+    canManageMessages: () => false,
+    openModal,
+    toast,
+    showError
+  }, null, "showcase");
+});
 
 window.addEventListener("beforeunload", () => {
   saveDraft(currentTarget(), true);

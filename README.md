@@ -21,6 +21,18 @@ A community-first social communication platform built with vanilla HTML/CSS/ES m
 - **Reputation** (`js/reputation.js`): Separate endorsement system (`servers/{serverId}/endorsements/{fromUid_toUid}`) with deterministic doc IDs to prevent duplicate farming and tags (`helpful`, `creative`, `welcoming`, `leader`).
 - **Community Dashboard** (`js/community-dashboard.js`): Accessible from the server dropdown with welcome section, community goal progress, stats, XP leaderboard, helpful member highlights, achievements, and admin widget customization (`servers/{serverId}/config/dashboard`).
 
+## Orbit 2.0 Milestone 3 — Community Engagement
+
+- **Events** (`js/events.js`): Schedule one-time or recurring events with live countdown badges and RSVP toggles (`servers/{serverId}/events/{eventId}`).
+- **Challenges** (`js/challenges.js`): Daily, weekly, group, server-wide, and seasonal missions with progress tracking and XP rewards (`servers/{serverId}/challenges/{challengeId}`).
+- **Forums & Polls** (`js/engagement-hub.js`, `js/engagement.mjs`): Categorized forum threads with upvotes, pinning, and replies, plus public/anonymous community polls with live vote percentages (`servers/{serverId}/forums/{threadId}`, `servers/{serverId}/polls/{pollId}`).
+
+## Orbit 2.0 Milestones 4–6 — Creation, Economy & Governance
+
+- **Community Showcase, Orbit Moments & Drawing Studio** (`js/showcase.js`, `js/showcase.mjs`, `js/drawing-studio.js`): Global and server-scoped creator showcase with voting (`showcases/{projectId}`), grouped Orbit Moments (`servers/{serverId}/moments/{momentId}`), and a local HTML5 Canvas Drawing Studio with PNG download.
+- **Server Economy & Collectibles** (`js/economy.js`, `js/economy.mjs`): Independent per-server currency, daily rewards, collectible shop items, and member inventories (`servers/{serverId}/economy/{uid}`, `servers/{serverId}/shopItems/{itemId}`).
+- **Governance & Roles 2.0** (`js/governance.js`, `js/governance.mjs`): Community proposals with for/against/abstain voting, volunteer/role applications with staff review dashboard, and editable community constitutions (`proposals`, `applications`, `config/constitution`).
+
 ## Features
 
 - **4-Column Discord Layout**: Server rail, channels/DM sidebar, flat grouped message stream, and toggleable member list.
